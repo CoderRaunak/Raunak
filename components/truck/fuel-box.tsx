@@ -23,7 +23,7 @@ export function FuelBox({
           <span className="font-bold text-amber-300">DIESEL</span>
           <span
             ref={(el) => {
-              hud.current.fuelLiters = el
+              hud.current.fuelLitersCompact = el
             }}
             className="font-extrabold tabular-nums text-white"
           >
@@ -31,7 +31,7 @@ export function FuelBox({
           </span>
           <span
             ref={(el) => {
-              hud.current.fuelPct = el
+              hud.current.fuelPctCompact = el
             }}
             className="text-[11px] text-emerald-300 tabular-nums"
           >

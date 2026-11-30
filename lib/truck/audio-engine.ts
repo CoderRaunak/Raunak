@@ -399,6 +399,37 @@ class AudioEngine {
     }
   }
 
+  /** Speaks Ayush's voice line aloud using Indian Hindi/English speech synthesis + claps */
+  playAyushVoice(text: string) {
+    if (typeof window === 'undefined') return
+    this.ensure()
+    this.playClap(0.95)
+    window.setTimeout(() => this.playClap(1.0), 170)
+    window.setTimeout(() => this.playClap(1.0), 340)
+
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+      const utter = new SpeechSynthesisUtterance(text)
+      utter.lang = 'hi-IN'
+      utter.pitch = 1.25
+      utter.rate = 1.02
+      utter.volume = 1
+      const voices = window.speechSynthesis.getVoices()
+      const indian =
+        voices.find((v) => /hi[-_]?IN/i.test(v.lang)) ||
+        voices.find((v) => /en[-_]?IN/i.test(v.lang)) ||
+        voices.find((v) => /india|hindi/i.test(v.name))
+      if (indian) utter.voice = indian
+      window.setTimeout(() => window.speechSynthesis.speak(utter), 220)
+    }
+  }
+
+  stopAyushVoice() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+  }
+
   /** Dynamic clapping sound for Ayush that scales in volume & sharpness with proximity */
   playClap(intensity: number) {
     const ctx = this.ctx

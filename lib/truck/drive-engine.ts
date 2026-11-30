@@ -78,6 +78,8 @@ export type HudRefs = {
   fuelNeedle?: SVGGElement | null
   fuelLiters?: HTMLElement | null
   fuelPct?: HTMLElement | null
+  fuelLitersCompact?: HTMLElement | null
+  fuelPctCompact?: HTMLElement | null
   fuelRange?: HTMLElement | null
   fuelWarn?: HTMLElement | null
   needle?: SVGGElement | null
@@ -713,10 +715,7 @@ export class DriveEngine {
     const bob = Math.sin(this.traveled * 0.8) * 1.2 * sf + shakeY
     const camH = this.povCamH()
     const horizon = H * this.povHorizonRatio() + bob * (this.pov === 'chase' ? 0.55 : 1)
-    const speedFov = clamp(Math.abs(this.speed) / 135, 0, 1)
-    const fovScale = this.pov === 'hood' ? 0.86 - speedFov * 0.06 : this.pov === 'chase' ? 0.92 - speedFov * 0.05 : 1
-    const cx = W / 2 - this.steer * W * (this.pov === 'chase' ? 0.045 : 0.03)
-    const focal = Math.min(Math.max(H * 0.85, W * 0.45), W * 1.1) * fovScale
+    // cx and focal computed above for unified 3D sky & road projection
     const camX = this.camX
     const greyMix = this.rainAmt * 0.55
     const grey: RGB = [120, 128, 140]
@@ -729,23 +728,37 @@ export class DriveEngine {
     ctx.fillStyle = g
     ctx.fillRect(0, 0, W, horizon + 1)
 
+    const speedFov = clamp(Math.abs(this.speed) / 135, 0, 1)
+    const fovScale = this.pov === 'hood' ? 0.86 - speedFov * 0.06 : this.pov === 'chase' ? 0.92 - speedFov * 0.05 : 1
+    const cx = W / 2 - this.steer * W * (this.pov === 'chase' ? 0.045 : 0.03)
+    const focal = Math.min(Math.max(H * 0.85, W * 0.45), W * 1.1) * fovScale
+    const skySteerShift = (cx - W / 2) * 0.85
+
     if (night > 0.2) {
       ctx.fillStyle = `rgba(255,255,255,${(night - 0.2) * (1 - this.rainAmt) * 0.9})`
       for (const s of this.stars) {
         const tw = 0.6 + 0.4 * Math.sin(this.frame * 0.05 + s.x * 40)
+        const starX = ((s.x * W + skySteerShift * 0.45) % W + W) % W
         ctx.globalAlpha = tw
-        ctx.fillRect(s.x * W, s.y * horizon * 0.95, s.r, s.r)
+        ctx.fillRect(starX, s.y * horizon * 0.95, s.r, s.r)
       }
       ctx.globalAlpha = 1
     }
+
+    let sunScreenX = W * 0.5 + skySteerShift
+    let sunScreenY = horizon * 0.35
+    let sunsetAmt = 0
 
     const tt = this.time % 1
     if (tt < 0.62 || tt > 0.97) {
       const p = ((tt + 0.05) % 1) / 0.67
       const e = Math.sin(clamp(p, 0, 1) * Math.PI)
-      const sx = W * (0.12 + 0.76 * p)
+      const sx = W * (0.12 + 0.76 * p) + skySteerShift
       const sy = horizon - e * H * 0.3 + H * 0.02
+      sunScreenX = sx
+      sunScreenY = sy
       const sunset = clamp(1 - e * 1.6, 0, 1)
+      sunsetAmt = sunset
       const col: RGB = mixc([255, 250, 225], [255, 140, 60], sunset)
       const rg = ctx.createRadialGradient(sx, sy, 0, sx, sy, H * 0.22)
       rg.addColorStop(0, css(col, 0.55 * (1 - this.rainAmt * 0.8)))
@@ -795,8 +808,12 @@ export class DriveEngine {
     if (tt > 0.6 || tt < 0.04) {
       const p = ((tt - 0.6 + 1) % 1) / 0.44
       const e = Math.sin(clamp(p, 0, 1) * Math.PI)
-      const mx = W * (0.85 - 0.6 * p)
+      const mx = W * (0.85 - 0.6 * p) + skySteerShift
       const my = horizon - e * H * 0.28 + H * 0.02
+      if (night > 0.45) {
+        sunScreenX = mx
+        sunScreenY = my
+      }
       const a = clamp(night * 1.2, 0, 1) * (1 - this.rainAmt * 0.7)
       const rg = ctx.createRadialGradient(mx, my, 0, mx, my, H * 0.12)
       rg.addColorStop(0, `rgba(220,230,255,${0.3 * a})`)
@@ -813,28 +830,8 @@ export class DriveEngine {
       ctx.fill()
     }
 
-    // Volumetric 3D-shaded multi-puff clouds with sunlit top rim & shaded underside
-    const cloudTop = mixc(mixc([255, 252, 246], [78, 84, 110], night), [158, 164, 176], this.rainAmt)
-    const cloudBot = mixc(mixc([195, 212, 232], [32, 36, 56], night), [88, 94, 108], this.rainAmt)
-    const clouds = 7 + Math.round(this.rainAmt * 5)
-    for (let i = 0; i < clouds; i++) {
-      const speed = 5 + hash(i) * 8
-      const x = ((hash(i * 3.3) * W * 1.6 - (this.traveled * 0.018 + this.frame * 0.022) * speed * 0.2) % (W * 1.6) + W * 1.6) % (W * 1.6) - W * 0.3
-      const y = horizon * (0.12 + hash(i * 5.1) * 0.52)
-      const s = (0.65 + hash(i * 2.2)) * H * 0.052
-      const alpha = 0.68 + this.rainAmt * 0.26
-      const cg = ctx.createLinearGradient(x, y - s * 0.9, x, y + s * 0.75)
-      cg.addColorStop(0, css(cloudTop, alpha))
-      cg.addColorStop(1, css(cloudBot, alpha * 0.92))
-      ctx.fillStyle = cg
-      ctx.beginPath()
-      ctx.ellipse(x, y, s * 2.35, s * 0.72, 0, 0, Math.PI * 2)
-      ctx.ellipse(x - s * 1.15, y + s * 0.14, s * 1.4, s * 0.62, 0, 0, Math.PI * 2)
-      ctx.ellipse(x + s * 1.25, y + s * 0.12, s * 1.5, s * 0.64, 0, 0, Math.PI * 2)
-      ctx.ellipse(x - s * 0.25, y - s * 0.34, s * 1.25, s * 0.66, 0, 0, Math.PI * 2)
-      ctx.ellipse(x + s * 0.55, y - s * 0.22, s * 1.05, s * 0.54, 0, 0, Math.PI * 2)
-      ctx.fill()
-    }
+    // True 3D World-Space Volumetric Clouds (recede toward vanishing point, pan with steering, soft radial lobes)
+    this.drawClouds3D(ctx, W, H, horizon, cx, focal, camX, camH, skyBot, night, sunsetAmt, sunScreenX, sunScreenY)
 
     const hillFar = mixc(sky.hill, skyBot, 0.35 + this.fogAmt * 0.4)
     const hillNear = mixc(sky.hill, [30, 40, 30], 0.3)
@@ -1390,6 +1387,161 @@ export class DriveEngine {
     vig.addColorStop(1, `rgba(8,6,14,${0.26 + night * 0.22})`)
     ctx.fillStyle = vig
     ctx.fillRect(0, 0, W, H)
+  }
+
+  private drawClouds3D(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    horizon: number,
+    cx: number,
+    focal: number,
+    camX: number,
+    camH: number,
+    skyBot: RGB,
+    night: number,
+    sunsetAmt: number,
+    sunX: number,
+    sunY: number,
+  ) {
+    const cloudCount = 16 + Math.round(this.rainAmt * 8)
+    const zMin = 150
+    const zMax = 2150
+    const zSpan = zMax - zMin
+    const xSpan = 2400
+
+    type Cloud3D = {
+      i: number
+      wx: number
+      wy: number
+      wz: number
+      scale3D: number
+      seed: number
+    }
+
+    const list: Cloud3D[] = []
+    for (let i = 0; i < cloudCount; i++) {
+      const seed = hash(i * 7.13 + 2.9)
+      const windSpeed = 3.5 + hash(i * 3.7) * 5.5
+      // Advance in 3D Z as truck drives forward + gentle wind drift
+      const rawZ = hash(i * 5.31) * zSpan - this.traveled * 0.62 - this.frame * 0.04 * windSpeed
+      const wz = (((rawZ % zSpan) + zSpan) % zSpan) + zMin
+      // Wide lateral sky distribution + gentle crosswind drift
+      const rawX = (hash(i * 11.7) - 0.5) * xSpan + this.frame * 0.16 * (i % 2 === 0 ? 1 : -0.7)
+      const wx = (((rawX + xSpan / 2) % xSpan) + xSpan) % xSpan - xSpan / 2
+      // High 3D altitude above the highway
+      const wy = 115 + hash(i * 19.3) * 145
+      const scale3D = 85 + hash(i * 23.1) * 95
+      list.push({ i, wx, wy, wz, scale3D, seed })
+    }
+
+    // Back-to-front 3D depth sorting
+    list.sort((a, b) => b.wz - a.wz)
+
+    // Base day/sunset/night/monsoon cloud colors
+    const dayLit: RGB = [255, 253, 248]
+    const dayMid: RGB = [232, 239, 248]
+    const dayShade: RGB = [176, 194, 218]
+
+    const sunsetLit: RGB = [255, 215, 165]
+    const sunsetMid: RGB = [236, 168, 138]
+    const sunsetShade: RGB = [142, 106, 138]
+
+    const nightLit: RGB = [96, 108, 142]
+    const nightMid: RGB = [52, 60, 88]
+    const nightShade: RGB = [24, 28, 46]
+
+    let litBase = mixc(dayLit, sunsetLit, sunsetAmt * 0.85)
+    let midBase = mixc(dayMid, sunsetMid, sunsetAmt * 0.85)
+    let shadeBase = mixc(dayShade, sunsetShade, sunsetAmt * 0.85)
+
+    litBase = mixc(litBase, nightLit, night)
+    midBase = mixc(midBase, nightMid, night)
+    shadeBase = mixc(shadeBase, nightShade, night)
+
+    // Heavy monsoon storm cloud darkening
+    litBase = mixc(litBase, [156, 164, 178], this.rainAmt * 0.85)
+    midBase = mixc(midBase, [108, 116, 130], this.rainAmt * 0.88)
+    shadeBase = mixc(shadeBase, [58, 64, 76], this.rainAmt * 0.92)
+
+    ctx.save()
+    // Clip clouds strictly above the horizon so they never bleed below distant hills
+    ctx.beginPath()
+    ctx.rect(0, 0, W, horizon + 4)
+    ctx.clip()
+
+    for (const c of list) {
+      const s = focal / c.wz
+      const sx = cx + ((c.wx - camX * 1.45) * s)
+      // Perspective sky height + subtle earth/sky curvature so far clouds sit naturally on the horizon
+      const curveDrop = (c.wz / zMax) * (c.wz / zMax) * H * 0.035
+      const sy = horizon - (c.wy - camH) * s + curveDrop
+
+      const rad = c.scale3D * s
+      if (sx + rad * 2.2 < 0 || sx - rad * 2.2 > W || sy - rad * 1.5 > horizon || sy + rad * 1.2 < -80) {
+        continue
+      }
+
+      // Smooth fade at extreme horizon & when passing directly overhead out of windshield
+      const farFade = clamp((zMax - c.wz) / 420, 0, 1)
+      const nearFade = clamp((c.wz - zMin) / 110, 0, 1)
+      const alpha = farFade * nearFade * (0.72 + this.rainAmt * 0.22) * (1 - this.fogAmt * 0.45)
+      if (alpha < 0.02) continue
+
+      // Aerial perspective haze blend into horizon sky color
+      const haze = clamp((c.wz - 750) / 1400, 0, 0.72)
+      const cLit = mixc(litBase, skyBot, haze)
+      const cMid = mixc(midBase, skyBot, haze)
+      const cShade = mixc(shadeBase, skyBot, haze)
+
+      // Directional sun offset so the side facing the sun glows brighter
+      const toSunX = clamp((sunX - sx) / Math.max(200, W * 0.5), -1, 1)
+      const toSunY = clamp((sunY - sy) / Math.max(120, H * 0.35), -1, 1)
+
+      // Deterministic 8-lobe 3D cumulus puff cluster (underside -> mid-body -> sunlit crown)
+      const puffs: { dx: number; dy: number; r: number; tier: 'shade' | 'mid' | 'lit' }[] = [
+        { dx: -0.78, dy: 0.22, r: 0.58, tier: 'shade' },
+        { dx: 0.0, dy: 0.26, r: 0.68, tier: 'shade' },
+        { dx: 0.82, dy: 0.2, r: 0.56, tier: 'shade' },
+        { dx: -0.52, dy: 0.02, r: 0.64, tier: 'mid' },
+        { dx: 0.48, dy: 0.04, r: 0.62, tier: 'mid' },
+        { dx: -0.18 + toSunX * 0.14, dy: -0.22 + toSunY * 0.08, r: 0.66, tier: 'lit' },
+        { dx: 0.28 + toSunX * 0.16, dy: -0.14 + toSunY * 0.08, r: 0.54, tier: 'lit' },
+        { dx: -0.62 + toSunX * 0.12, dy: -0.08 + toSunY * 0.06, r: 0.46, tier: 'lit' },
+      ]
+
+      for (let p = 0; p < puffs.length; p++) {
+        const pf = puffs[p]
+        const jitterX = (hash(c.seed * 31 + p * 7) - 0.5) * 0.24
+        const jitterY = (hash(c.seed * 47 + p * 11) - 0.5) * 0.14
+        const px = sx + (pf.dx + jitterX) * rad * 1.35
+        const py = sy + (pf.dy + jitterY) * rad * 0.68
+        const pr = pf.r * rad * (0.92 + hash(c.seed * 19 + p) * 0.22)
+
+        const coreCol = pf.tier === 'lit' ? cLit : pf.tier === 'mid' ? cMid : cShade
+        const edgeCol = pf.tier === 'lit' ? cMid : cShade
+
+        // Soft volumetric radial puff (feathered alpha prevents any flat "sticker on glass" look)
+        const grad = ctx.createRadialGradient(
+          px + toSunX * pr * 0.22,
+          py - pr * 0.24 + toSunY * pr * 0.15,
+          pr * 0.08,
+          px,
+          py,
+          pr,
+        )
+        grad.addColorStop(0, css(coreCol, alpha * 0.92))
+        grad.addColorStop(0.58, css(edgeCol, alpha * 0.68))
+        grad.addColorStop(1, css(edgeCol, 0))
+
+        ctx.fillStyle = grad
+        ctx.beginPath()
+        ctx.ellipse(px, py, pr * 1.28, pr * 0.82, 0, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+
+    ctx.restore()
   }
 
   private drawHood(ctx: CanvasRenderingContext2D, night: number) {
@@ -3944,6 +4096,8 @@ export class DriveEngine {
     const pctInt = Math.round(this.fuel)
     this.setText('fuelL', h.fuelLiters, `${liters} L`)
     this.setText('fuelP', h.fuelPct, `${pctInt}%`)
+    this.setText('fuelLC', h.fuelLitersCompact, `${liters} L`)
+    this.setText('fuelPC', h.fuelPctCompact, `(${pctInt}%)`)
     this.setText('fuelR', h.fuelRange, `Range: ~${liters * 2} km`)
     const lowFuel = this.fuel < 22 ? 'true' : 'false'
     if (h.fuelWarn && this.hudCache.fuelWarn !== lowFuel) {
