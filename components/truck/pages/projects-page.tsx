@@ -1,0 +1,61 @@
+import { ExternalLink, FolderGit2 } from 'lucide-react'
+import { PROJECTS } from '@/lib/truck/data'
+
+export function ProjectsPage() {
+  return (
+    <ul className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+      {PROJECTS.map((p) => (
+        <li key={p.title} className="flex flex-col items-center">
+          <article
+            className="relative w-full overflow-hidden rounded-xl border-4 p-1 shadow-2xl transition-transform hover:-translate-y-1"
+            style={{ borderColor: p.accent, background: p.accent }}
+          >
+            <div
+              className="relative flex h-full flex-col rounded-lg p-4"
+              style={{ background: `linear-gradient(135deg, ${p.color}, ${p.color}dd 60%, ${p.accent}aa)` }}
+            >
+              <div className="truck-art-border absolute inset-x-0 top-0 h-1.5 rounded-t-lg" aria-hidden="true" />
+              <p className="mt-1 text-[10px] font-extrabold uppercase tracking-[0.25em] text-black/70">{p.tagline}</p>
+              <h3 className="text-2xl font-extrabold leading-tight text-white [text-shadow:2px_2px_0_rgba(0,0,0,0.45)]">
+                {p.title}
+              </h3>
+              <p className="mt-2 text-sm leading-relaxed text-white/95 [text-shadow:0_1px_2px_rgba(0,0,0,0.4)]">
+                {p.description}
+              </p>
+              <ul className="mt-3 flex flex-wrap gap-1">
+                {p.tech.map((t) => (
+                  <li key={t} className="rounded bg-black/35 px-2 py-0.5 text-[11px] font-bold text-white">
+                    {t}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-4 flex gap-2">
+                <a
+                  href={p.demo}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-white px-3 py-2 text-xs font-extrabold text-black hover:bg-white/90 focus-visible:outline-2 focus-visible:outline-black"
+                >
+                  <ExternalLink className="size-3.5" aria-hidden="true" /> Live Demo
+                </a>
+                <a
+                  href={p.github}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-black/80 px-3 py-2 text-xs font-extrabold text-white hover:bg-black focus-visible:outline-2 focus-visible:outline-white"
+                >
+                  <FolderGit2 className="size-3.5" aria-hidden="true" /> GitHub
+                </a>
+              </div>
+            </div>
+          </article>
+          <div className="flex w-2/3 justify-between" aria-hidden="true">
+            <span className="h-8 w-2 bg-gradient-to-b from-zinc-400 to-zinc-700" />
+            <span className="h-8 w-2 bg-gradient-to-b from-zinc-400 to-zinc-700" />
+          </div>
+          <span className="h-1.5 w-3/4 rounded-full bg-black/40" aria-hidden="true" />
+        </li>
+      ))}
+    </ul>
+  )
+}

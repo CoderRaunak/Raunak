@@ -1,0 +1,1593 @@
+import { audio } from './audio-engine'
+import { CITIES, GHOSTS, NPCS, PHASES, ROUTE_KM, SEASONS, type GhostLore, type Phase, type Season } from './data'
+
+export const LAYOUT = { horizon: 0.42, hood: 0.625, dash: 0.7 }
+
+const CAM_H = 2.2
+const FAR = 560
+const LANES_SAME = [-5.25, -1.75]
+const LANES_ONCOMING = [1.75, 5.25]
+const PHASE_T: Record<Phase, number> = { morning: 0, afternoon: 0.25, sunset: 0.5, night: 0.75 }
+
+type RGB = [number, number, number]
+const mixc = (a: RGB, b: RGB, t: number): RGB => [
+  a[0] + (b[0] - a[0]) * t,
+  a[1] + (b[1] - a[1]) * t,
+  a[2] + (b[2] - a[2]) * t,
+]
+const css = (c: RGB, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v)
+const smooth = (u: number) => u * u * (3 - 2 * u)
+const hash = (n: number) => {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453
+  return x - Math.floor(x)
+}
+
+const textM = (ctx: CanvasRenderingContext2D, str: string, x: number, y: number, sizeM: number, s: number) => {
+  ctx.save()
+  ctx.scale(1 / s, 1 / s)
+  ctx.font = `bold ${(sizeM * s).toFixed(1)}px ui-sans-serif, system-ui, sans-serif`
+  ctx.fillText(str, x * s, y * s)
+  ctx.restore()
+}
+
+const SKY: { top: RGB; bot: RGB; light: number; hill: RGB }[] = [
+  { top: [110, 185, 235], bot: [255, 212, 168], light: 0.92, hill: [96, 126, 146] },
+  { top: [38, 128, 214], bot: [186, 224, 250], light: 1, hill: [98, 134, 152] },
+  { top: [62, 40, 108], bot: [255, 130, 62], light: 0.7, hill: [96, 52, 82] },
+  { top: [5, 7, 26], bot: [24, 30, 72], light: 0.26, hill: [16, 18, 42] },
+]
+
+const GRASS: Record<Season, RGB> = {
+  summer: [176, 160, 82],
+  monsoon: [62, 140, 58],
+  winter: [132, 156, 120],
+}
+const LEAF: Record<Season, RGB> = {
+  summer: [92, 132, 46],
+  monsoon: [36, 118, 44],
+  winter: [92, 120, 92],
+}
+
+const TRUCK_COLORS = ['#e63946', '#f4a261', '#2a9d8f', '#e9c46a', '#6a4c93', '#ff6b35', '#1d3b8f']
+const CAR_COLORS = ['#f1f1f1', '#c0c4cc', '#d62828', '#264653', '#ffb703', '#3a86ff']
+
+type Kind = 'truck' | 'car' | 'auto' | 'otruck' | 'bus' | 'ocar'
+type Vehicle = { x: number; z: number; v: number; kind: Kind; color: string; color2: string; seed: number }
+type Bird = {
+  fx: number
+  x: number
+  y: number
+  sx: number
+  sy: number
+  state: 'in' | 'perch' | 'out'
+  t: number
+  vx: number
+  vy: number
+  kind: number
+  flip: number
+}
+type Light = { x: number; y: number; r: number; c: string }
+type Obj = { z: number; kind: number; x: number; a: number; b: number }
+
+export type HudRefs = {
+  speed?: HTMLElement | null
+  rpm?: HTMLElement | null
+  rpmText?: HTMLElement | null
+  fuel?: HTMLElement | null
+  needle?: SVGGElement | null
+  distance?: HTMLElement | null
+  clock?: HTMLElement | null
+  gear?: HTMLElement | null
+  mapDot?: SVGCircleElement | null
+  mapPath?: SVGPathElement | null
+  wheel?: HTMLElement | null
+  root?: HTMLElement | null
+  cabin?: HTMLElement | null
+}
+
+export type EngineCallbacks = {
+  onPhase: (p: Phase) => void
+  onSeason: (s: Season) => void
+  onNpcStop: (i: number) => void
+  onNearNpc?: (i: number | null) => void
+  onJumpscare?: (ghost: GhostLore | null) => void
+}
+
+export class DriveEngine {
+  private ctx: CanvasRenderingContext2D
+  private w = 0
+  private h = 0
+  private dpr = 1
+  private raf = 0
+  private last = 0
+  private mirrors: (HTMLCanvasElement | null)[] = [null, null]
+
+  started = false
+  inputEnabled = true
+  speed = 0
+  private camX = -1.75
+  private steer = 0
+  private drag: number | null = null
+  private keys = { left: false, right: false, gas: false, brake: false }
+  private traveled = 0
+  private fuel = 100
+  private rpm = 0.1
+  private shake = 0
+
+  private time = 0.02
+  private timeTarget: number | null = null
+  private season: Season = 'summer'
+  private autoSeason = true
+  private seasonClock = 0
+  private rainAmt = 0
+  private fogAmt = 0
+  private manualRain: number | null = null
+  private manualFog: number | null = null
+  private stormMode = false
+  private lightning = 0
+  private lastPhase: Phase = 'morning'
+  private lastNearNpc: number | null = null
+  private nightScaresEnabled = true
+  private scareTimer = 26
+
+  private vehicles: Vehicle[] = []
+  private birds: Bird[] = []
+  private birdTimer = 5
+  private drops: { x: number; y: number; r: number }[] = []
+  private streaks: { x: number; y: number; l: number }[] = []
+  private wiperPhase = 0
+  private wiper = 0.05
+  private stars: { x: number; y: number; r: number }[] = []
+
+  npcIndex = 0
+  private npcZ = 520
+  private npcState: 'idle' | 'approach' | 'stopped' | 'leaving' = 'idle'
+
+  private frame = 0
+  private mapLen = 0
+  private hudCache: Record<string, string> = {}
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private hud: HudRefs,
+    private cb: EngineCallbacks,
+  ) {
+    this.ctx = canvas.getContext('2d', { alpha: false })!
+    for (let i = 0; i < 90; i++) this.stars.push({ x: hash(i * 3.1), y: hash(i * 7.7) * 0.9, r: 0.5 + hash(i) * 1.3 })
+    for (let i = 0; i < 160; i++) this.streaks.push({ x: hash(i * 1.7), y: hash(i * 9.3), l: 0.5 + hash(i * 4.1) })
+  }
+
+  setMirrors(left: HTMLCanvasElement | null, right: HTMLCanvasElement | null) {
+    this.mirrors = [left, right]
+  }
+
+  resize(w: number, h: number) {
+    this.w = w
+    this.h = h
+    this.dpr = Math.min(window.devicePixelRatio || 1, w > 1200 ? 1.5 : 2)
+    this.canvas.width = Math.round(w * this.dpr)
+    this.canvas.height = Math.round(h * this.dpr)
+    this.canvas.style.width = `${w}px`
+    this.canvas.style.height = `${h}px`
+    for (const m of this.mirrors) {
+      if (!m) continue
+      const r = m.getBoundingClientRect()
+      m.width = Math.max(1, Math.round(r.width * 1.5))
+      m.height = Math.max(1, Math.round(r.height * 1.5))
+    }
+  }
+
+  start() {
+    this.last = performance.now()
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - this.last) / 1000)
+      this.last = now
+      this.update(dt)
+      this.draw()
+      this.drawMirrors()
+      this.updateHud()
+      this.raf = requestAnimationFrame(loop)
+    }
+    this.raf = requestAnimationFrame(loop)
+  }
+
+  stop() {
+    cancelAnimationFrame(this.raf)
+  }
+
+  startDriving() {
+    this.started = true
+    audio.startEngine()
+  }
+
+  setKey(k: keyof DriveEngine['keys'], down: boolean) {
+    if (down && k === 'gas' && !this.keys.gas) this.scareBirds()
+    this.keys[k] = down
+  }
+
+  setDrag(v: number | null) {
+    this.drag = v === null ? null : clamp(v, -1, 1)
+  }
+
+  getSteer() {
+    return this.steer
+  }
+
+  honk() {
+    audio.horn()
+    this.scareBirds()
+    this.shake = 0.5
+    const el = this.hud.cabin
+    if (el) {
+      el.classList.remove('horn-shake')
+      void el.offsetWidth
+      el.classList.add('horn-shake')
+    }
+  }
+
+  setPhase(p: Phase | 'auto') {
+    this.timeTarget = p === 'auto' ? null : PHASE_T[p]
+  }
+
+  setTimeExact(t01: number) {
+    this.timeTarget = clamp(t01, 0, 0.999)
+    this.time = this.timeTarget
+  }
+
+  setRainOverride(v: number | null) {
+    this.manualRain = v === null ? null : clamp(v, 0, 1)
+  }
+
+  setFogOverride(v: number | null) {
+    this.manualFog = v === null ? null : clamp(v, 0, 1)
+  }
+
+  setStorm(on: boolean) {
+    this.stormMode = on
+  }
+
+  setNightScares(on: boolean) {
+    this.nightScaresEnabled = on
+  }
+
+  triggerJumpscare() {
+    const ghost = GHOSTS[Math.floor(Math.random() * GHOSTS.length)]
+    audio.playGhostScare(ghost.id)
+    this.shake = 1.25
+    this.cb.onJumpscare?.(ghost)
+    window.setTimeout(() => this.cb.onJumpscare?.(null), 2400)
+  }
+
+  setSeason(s: Season | 'auto') {
+    if (s === 'auto') {
+      this.autoSeason = true
+      this.seasonClock = 0
+    } else {
+      this.autoSeason = false
+      this.applySeason(s)
+    }
+  }
+
+  private applySeason(s: Season) {
+    if (s === this.season) return
+    this.season = s
+    this.cb.onSeason(s)
+  }
+
+  goToNpc(i: number) {
+    this.npcIndex = i
+    this.npcZ = this.traveled + 190
+    this.npcState = 'idle'
+    if (!this.started) this.startDriving()
+    if (this.speed < 45) this.speed = 45
+  }
+
+  continueDriving() {
+    this.npcState = 'leaving'
+    this.speed = Math.max(this.speed, 4)
+  }
+
+  private scareBirds() {
+    let any = false
+    for (const b of this.birds) {
+      if (b.state !== 'out') {
+        b.state = 'out'
+        b.vx = (Math.random() < 0.5 ? -1 : 1) * (180 + Math.random() * 220)
+        b.vy = -(260 + Math.random() * 160)
+        b.flip = b.vx > 0 ? 1 : -1
+        any = true
+      }
+    }
+    if (any) audio.chirp()
+  }
+
+  private hoodEdge(x: number) {
+    const u = (x - this.w / 2) / (this.w / 2)
+    return this.h * LAYOUT.hood + u * u * this.h * 0.045
+  }
+
+  private skyAt() {
+    const q = (this.time % 1) * 4
+    const k = Math.floor(q)
+    const u = q - k
+    const e = smooth(clamp((u - 0.6) / 0.4, 0, 1))
+    const a = SKY[k]
+    const b = SKY[(k + 1) % 4]
+    return {
+      top: mixc(a.top, b.top, e),
+      bot: mixc(a.bot, b.bot, e),
+      hill: mixc(a.hill, b.hill, e),
+      light: a.light + (b.light - a.light) * e,
+      phase: PHASES[e < 0.5 ? k : (k + 1) % 4],
+    }
+  }
+
+  private update(dt: number) {
+    this.frame++
+    if (this.timeTarget === null) {
+      this.time = (this.time + dt / 220) % 1
+    } else {
+      const delta = (this.timeTarget - this.time + 1) % 1
+      if (delta > 0.0015 && delta < 0.999) this.time = (this.time + Math.min(delta, dt * 0.14)) % 1
+    }
+
+    if (this.autoSeason) {
+      this.seasonClock += dt
+      if (this.seasonClock > 70) {
+        this.seasonClock = 0
+        this.applySeason(SEASONS[(SEASONS.indexOf(this.season) + 1) % SEASONS.length])
+      }
+    }
+    const rainT = this.manualRain !== null ? this.manualRain : this.season === 'monsoon' ? 1 : 0
+    const fogT = this.manualFog !== null ? this.manualFog : this.season === 'winter' ? 1 : 0
+    this.rainAmt += (rainT - this.rainAmt) * Math.min(1, dt * 1.4)
+    this.fogAmt += (fogT - this.fogAmt) * Math.min(1, dt * 1.4)
+    if ((this.stormMode || this.rainAmt > 0.72) && Math.random() < dt * 0.16) this.lightning = 1
+    this.lightning = Math.max(0, this.lightning - dt * 3.5)
+    audio.setRain(this.rainAmt)
+
+    const keysOn = this.inputEnabled
+    const steerInput =
+      this.drag !== null ? this.drag : keysOn ? (this.keys.left ? -1 : 0) + (this.keys.right ? 1 : 0) : 0
+    this.steer += (steerInput - this.steer) * Math.min(1, dt * (this.drag !== null ? 18 : 5))
+
+    const gas = keysOn && this.keys.gas
+    const brake = keysOn && this.keys.brake
+    const cruise = 60
+    const prevSpeed = this.speed
+
+    void cruise
+    if (!this.started) {
+      this.speed = 0
+    } else {
+      if (gas) this.speed = Math.min(130, this.speed + 24 * dt)
+      else if (brake) this.speed = Math.max(0, this.speed - 45 * dt)
+      else this.speed = Math.max(0, this.speed - 6 * dt)
+    }
+
+    if (this.speed > 92 && this.speed > prevSpeed) this.scareBirds()
+
+    const ms = this.speed / 3.6
+    const lateral = this.npcState === 'approach' || this.npcState === 'stopped' ? 0 : 1
+    this.camX += this.steer * dt * 7.5 * clamp(this.speed / 45, 0, 1) * lateral
+    this.camX = clamp(this.camX, -6.4, 6.4)
+    if (Math.abs(this.camX) > 6.1 && this.speed > 5) this.shake = Math.max(this.shake, 0.15)
+    this.traveled += ms * dt
+    this.fuel = Math.max(6, this.fuel - (ms * dt) / 1000 * 1.4)
+
+    const gearSpan = 24
+    const target =
+      this.speed < 0.5 ? 0.1 : 0.22 + 0.68 * ((this.speed % gearSpan) / gearSpan) + (gas ? 0.06 : 0)
+    this.rpm += (Math.min(1, target) - this.rpm) * Math.min(1, dt * 6)
+    audio.setEngine(this.started ? this.rpm : 0)
+    this.shake = Math.max(0, this.shake - dt * 1.4)
+
+    const distToNpc = this.npcZ - this.traveled
+    const near = this.started && distToNpc > -18 && distToNpc < 40 ? this.npcIndex : null
+    if (near !== this.lastNearNpc) {
+      this.lastNearNpc = near
+      this.cb.onNearNpc?.(near)
+    }
+    if (distToNpc < -45) {
+      this.npcIndex = (this.npcIndex + 1) % NPCS.length
+      this.npcZ = this.traveled + 700 + Math.random() * 400
+      this.npcState = 'idle'
+    }
+
+    if (this.started && this.lastPhase === 'night' && this.nightScaresEnabled) {
+      this.scareTimer -= dt
+      if (this.scareTimer <= 0) {
+        this.triggerJumpscare()
+        this.scareTimer = 28 + Math.random() * 32
+      }
+    }
+
+    this.updateVehicles(dt)
+    this.updateBirds(dt)
+    this.updateRain(dt)
+
+    const sky = this.skyAt()
+    if (sky.phase !== this.lastPhase) {
+      this.lastPhase = sky.phase
+      this.cb.onPhase(sky.phase)
+    }
+  }
+
+  private updateVehicles(dt: number) {
+    const tr = this.traveled
+    for (const v of this.vehicles) v.z += v.v * dt
+    for (const v of this.vehicles) {
+      const rel = v.z - tr
+      if (rel > 0 && rel < 6 && Math.abs(v.x - this.camX) < 2.3) {
+        audio.thud()
+        this.shake = 0.9
+        if (v.v > 0) {
+          this.speed = Math.min(this.speed, v.v * 3.6 * 0.7)
+          v.z = tr + 9
+        } else {
+          this.speed = Math.min(this.speed, 12)
+          v.z = tr - 30
+        }
+      }
+    }
+    this.vehicles = this.vehicles.filter((v) => {
+      const rel = v.z - tr
+      return rel > -20 && rel < FAR + 200
+    })
+    const same = this.vehicles.filter((v) => v.v > 0).length
+    const onc = this.vehicles.length - same
+    if (same < 4 && Math.random() < dt * 0.9) {
+      const x = LANES_SAME[Math.random() < 0.55 ? 0 : 1]
+      const z = tr + 260 + Math.random() * 220
+      const blocked =
+        this.vehicles.some((v) => v.x === x && Math.abs(v.z - z) < 40) ||
+        (this.npcState === 'approach' && x < -3)
+      if (!blocked) {
+        const r = Math.random()
+        const kind: Kind = r < 0.5 ? 'truck' : r < 0.82 ? 'car' : 'auto'
+        const sp = kind === 'auto' ? 26 : kind === 'truck' ? 32 + Math.random() * 12 : 38 + Math.random() * 12
+        this.vehicles.push({
+          x,
+          z,
+          v: sp / 3.6,
+          kind,
+          color: kind === 'car' ? CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0] : TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
+          color2: TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
+          seed: Math.random() * 1000,
+        })
+      }
+    }
+    if (onc < 4 && Math.random() < dt * 0.8) {
+      const x = LANES_ONCOMING[Math.random() < 0.5 ? 0 : 1]
+      const z = tr + FAR + Math.random() * 80
+      if (!this.vehicles.some((v) => v.x === x && Math.abs(v.z - z) < 60)) {
+        const r = Math.random()
+        const kind: Kind = r < 0.45 ? 'otruck' : r < 0.7 ? 'bus' : 'ocar'
+        this.vehicles.push({
+          x,
+          z,
+          v: -(45 + Math.random() * 25) / 3.6,
+          kind,
+          color: kind === 'ocar' ? CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0] : TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
+          color2: TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
+          seed: Math.random() * 1000,
+        })
+      }
+    }
+  }
+
+  private updateBirds(dt: number) {
+    const W = this.w
+    const H = this.h
+    this.birdTimer -= dt
+    if (this.started && this.birdTimer <= 0) {
+      this.birdTimer = 9 + Math.random() * 10
+      if (this.birds.filter((b) => b.state !== 'out').length < 3 && this.speed < 90) {
+        const fromLeft = Math.random() < 0.5
+        const fx = 0.18 + Math.random() * 0.64
+        this.birds.push({
+          fx,
+          x: fromLeft ? -40 : W + 40,
+          y: H * (0.15 + Math.random() * 0.2),
+          sx: fromLeft ? -40 : W + 40,
+          sy: H * (0.15 + Math.random() * 0.2),
+          state: 'in',
+          t: 0,
+          vx: 0,
+          vy: 0,
+          kind: (Math.random() * 3) | 0,
+          flip: fromLeft ? 1 : -1,
+        })
+      }
+    }
+    for (const b of this.birds) {
+      b.t += dt
+      if (b.state === 'in') {
+        const p = smooth(clamp(b.t / 1.8, 0, 1))
+        const tx = b.fx * W
+        const ty = this.hoodEdge(tx)
+        b.x = b.sx + (tx - b.sx) * p
+        b.y = b.sy + (ty - b.sy) * p - Math.sin(p * Math.PI) * H * 0.08
+        if (p >= 1) {
+          b.state = 'perch'
+          b.t = 0
+        }
+      } else if (b.state === 'perch') {
+        b.x = b.fx * W
+        b.y = this.hoodEdge(b.x)
+        if (Math.random() < dt * 0.25) b.flip *= -1
+      } else {
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        b.vy -= 60 * dt
+      }
+    }
+    this.birds = this.birds.filter((b) => b.y > -80 && b.x > -120 && b.x < W + 120)
+  }
+
+  private updateRain(dt: number) {
+    const W = this.w
+    const H = this.h
+    const top = H * 0.1
+    const bottom = this.h * LAYOUT.hood
+    if (this.rainAmt > 0.05) {
+      const rate = this.rainAmt * 45
+      if (this.drops.length < 120 && Math.random() < rate * dt * 2) {
+        this.drops.push({ x: Math.random() * W, y: top + Math.random() * (bottom - top), r: 1.5 + Math.random() * 3.5 })
+      }
+    } else if (this.drops.length) {
+      this.drops.splice(0, Math.max(1, (this.drops.length * dt * 2) | 0))
+    }
+    for (const s of this.streaks) {
+      s.y += dt * (1.6 + this.speed / 90)
+      s.x -= dt * (0.08 + this.steer * 0.1)
+      if (s.y > 1) {
+        s.y -= 1
+        s.x = Math.random()
+      }
+      if (s.x < 0) s.x += 1
+      if (s.x > 1) s.x -= 1
+    }
+    if (this.rainAmt > 0.3) {
+      this.wiperPhase += dt * 2.4
+      this.wiper = 0.06 + ((1 - Math.cos(this.wiperPhase)) / 2) * 2.15
+    } else {
+      this.wiper += (0.06 - this.wiper) * Math.min(1, dt * 2)
+    }
+    if (this.rainAmt > 0.05) {
+      const pivots = this.wiperPivots()
+      const L = this.wiperLen()
+      this.drops = this.drops.filter((d) => {
+        for (const [px, py] of pivots) {
+          const dx = d.x - px
+          const dy = py - d.y
+          const dist = Math.hypot(dx, dy)
+          if (dist < L && dist > L * 0.15) {
+            const ang = Math.atan2(dy, dx)
+            if (Math.abs(ang - this.wiper) < 0.09) return false
+          }
+        }
+        return true
+      })
+    }
+  }
+
+  private wiperPivots(): [number, number][] {
+    return [
+      [this.w * 0.28, this.h * LAYOUT.dash],
+      [this.w * 0.7, this.h * LAYOUT.dash],
+    ]
+  }
+  private wiperLen() {
+    return Math.min(this.w * 0.4, this.h * 0.62)
+  }
+
+  private draw() {
+    const ctx = this.ctx
+    const W = this.w
+    const H = this.h
+    if (!W || !H) return
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
+
+    const sky = this.skyAt()
+    const night = clamp((1 - sky.light) / 0.74, 0, 1)
+    const sf = clamp(this.speed / 80, 0, 1)
+    const shakeY = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 6 : 0
+    const bob = Math.sin(this.traveled * 0.8) * 1.2 * sf + shakeY
+    const horizon = H * LAYOUT.horizon + bob
+    const cx = W / 2 - this.steer * W * 0.03
+    const focal = Math.min(Math.max(H * 0.85, W * 0.45), W * 1.1)
+    const camX = this.camX
+    const greyMix = this.rainAmt * 0.55
+    const grey: RGB = [120, 128, 140]
+
+    const skyTop = mixc(sky.top, mixc(grey, [20, 22, 30], night), greyMix)
+    const skyBot = mixc(sky.bot, mixc([170, 176, 186], [36, 40, 60], night), greyMix)
+    const g = ctx.createLinearGradient(0, 0, 0, horizon)
+    g.addColorStop(0, css(skyTop))
+    g.addColorStop(1, css(skyBot))
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, W, horizon + 1)
+
+    if (night > 0.2) {
+      ctx.fillStyle = `rgba(255,255,255,${(night - 0.2) * (1 - this.rainAmt) * 0.9})`
+      for (const s of this.stars) {
+        const tw = 0.6 + 0.4 * Math.sin(this.frame * 0.05 + s.x * 40)
+        ctx.globalAlpha = tw
+        ctx.fillRect(s.x * W, s.y * horizon * 0.95, s.r, s.r)
+      }
+      ctx.globalAlpha = 1
+    }
+
+    const tt = this.time % 1
+    if (tt < 0.62 || tt > 0.97) {
+      const p = ((tt + 0.05) % 1) / 0.67
+      const e = Math.sin(clamp(p, 0, 1) * Math.PI)
+      const sx = W * (0.12 + 0.76 * p)
+      const sy = horizon - e * H * 0.3 + H * 0.02
+      const sunset = clamp(1 - e * 1.6, 0, 1)
+      const col: RGB = mixc([255, 250, 225], [255, 140, 60], sunset)
+      const rg = ctx.createRadialGradient(sx, sy, 0, sx, sy, H * 0.22)
+      rg.addColorStop(0, css(col, 0.55 * (1 - this.rainAmt * 0.8)))
+      rg.addColorStop(1, css(col, 0))
+      ctx.fillStyle = rg
+      ctx.fillRect(sx - H * 0.22, sy - H * 0.22, H * 0.44, H * 0.44)
+      ctx.fillStyle = css(col, 1 - this.rainAmt * 0.8)
+      ctx.beginPath()
+      ctx.arc(sx, sy, H * 0.035, 0, Math.PI * 2)
+      ctx.fill()
+
+      const flareStrength =
+        (1 - this.rainAmt * 0.85) *
+        (1 - this.fogAmt * 0.45) *
+        (this.season === 'summer' ? 1.25 : this.season === 'winter' ? 0.85 : 0.65)
+      if (flareStrength > 0.08) {
+        ctx.save()
+        ctx.globalCompositeOperation = 'screen'
+        const streak = ctx.createLinearGradient(sx - W * 0.35, sy, sx + W * 0.35, sy)
+        streak.addColorStop(0, css(col, 0))
+        streak.addColorStop(0.5, css(col, 0.35 * flareStrength))
+        streak.addColorStop(1, css(col, 0))
+        ctx.fillStyle = streak
+        ctx.fillRect(sx - W * 0.35, sy - 3, W * 0.7, 6)
+
+        const dx = W / 2 - sx
+        const dy = H * 0.52 - sy
+        const rings: [number, number, string][] = [
+          [0.35, 22, `rgba(255,210,120,${0.22 * flareStrength})`],
+          [0.65, 38, `rgba(255,150,90,${0.14 * flareStrength})`],
+          [1.15, 16, `rgba(120,220,255,${0.18 * flareStrength})`],
+          [1.55, 52, `rgba(255,180,220,${0.12 * flareStrength})`],
+        ]
+        for (const [k, r, fill] of rings) {
+          ctx.fillStyle = fill
+          ctx.beginPath()
+          ctx.arc(sx + dx * k, sy + dy * k, r, 0, Math.PI * 2)
+          ctx.fill()
+        }
+        ctx.restore()
+      }
+    }
+    if (this.lightning > 0.01) {
+      ctx.fillStyle = `rgba(220,235,255,${this.lightning * 0.35})`
+      ctx.fillRect(0, 0, W, H)
+    }
+    if (tt > 0.6 || tt < 0.04) {
+      const p = ((tt - 0.6 + 1) % 1) / 0.44
+      const e = Math.sin(clamp(p, 0, 1) * Math.PI)
+      const mx = W * (0.85 - 0.6 * p)
+      const my = horizon - e * H * 0.28 + H * 0.02
+      const a = clamp(night * 1.2, 0, 1) * (1 - this.rainAmt * 0.7)
+      const rg = ctx.createRadialGradient(mx, my, 0, mx, my, H * 0.12)
+      rg.addColorStop(0, `rgba(220,230,255,${0.3 * a})`)
+      rg.addColorStop(1, 'rgba(220,230,255,0)')
+      ctx.fillStyle = rg
+      ctx.fillRect(mx - H * 0.12, my - H * 0.12, H * 0.24, H * 0.24)
+      ctx.fillStyle = `rgba(240,242,255,${a})`
+      ctx.beginPath()
+      ctx.arc(mx, my, H * 0.026, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = css(skyTop, a)
+      ctx.beginPath()
+      ctx.arc(mx + H * 0.011, my - H * 0.006, H * 0.023, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    const cloudCol = mixc(mixc([255, 255, 255], [60, 62, 80], night), [130, 134, 146], this.rainAmt)
+    const clouds = 5 + Math.round(this.rainAmt * 5)
+    for (let i = 0; i < clouds; i++) {
+      const speed = 6 + hash(i) * 8
+      const x = ((hash(i * 3.3) * W * 1.6 - (this.traveled * 0.02 + this.frame * 0.02) * speed * 0.2) % (W * 1.6) + W * 1.6) % (W * 1.6) - W * 0.3
+      const y = horizon * (0.15 + hash(i * 5.1) * 0.5)
+      const s = (0.6 + hash(i * 2.2)) * H * 0.05
+      ctx.fillStyle = css(cloudCol, 0.55 + this.rainAmt * 0.3)
+      ctx.beginPath()
+      ctx.ellipse(x, y, s * 2.2, s * 0.7, 0, 0, Math.PI * 2)
+      ctx.ellipse(x - s * 1.1, y + s * 0.15, s * 1.3, s * 0.6, 0, 0, Math.PI * 2)
+      ctx.ellipse(x + s * 1.2, y + s * 0.1, s * 1.4, s * 0.65, 0, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    const hillFar = mixc(sky.hill, skyBot, 0.35 + this.fogAmt * 0.4)
+    const hillNear = mixc(sky.hill, [30, 40, 30], 0.3)
+    for (const [col, amp, freq, par] of [
+      [hillFar, 0.07, 0.006, 2],
+      [mixc(hillNear, skyBot, this.fogAmt * 0.5), 0.045, 0.011, 5],
+    ] as [RGB, number, number, number][]) {
+      ctx.fillStyle = css(col)
+      ctx.beginPath()
+      ctx.moveTo(0, horizon + 1)
+      const off = camX * par + this.steer * 40
+      for (let x = 0; x <= W; x += 16) {
+        const xx = x + off
+        const y =
+          horizon -
+          H * amp * (0.55 + 0.3 * Math.sin(xx * freq) + 0.2 * Math.sin(xx * freq * 2.7 + 1.3) + 0.12 * Math.sin(xx * freq * 6.1))
+        ctx.lineTo(x, y)
+      }
+      ctx.lineTo(W, horizon + 1)
+      ctx.closePath()
+      ctx.fill()
+    }
+
+    const grass = GRASS[this.season]
+    const grassBlend = mixc(GRASS.summer, GRASS.monsoon, this.rainAmt)
+    const grassCol = mixc(grassBlend, GRASS.winter, this.fogAmt)
+    void grass
+    const gg = ctx.createLinearGradient(0, horizon, 0, H)
+    gg.addColorStop(0, css(mixc(grassCol, skyBot, 0.45)))
+    gg.addColorStop(0.25, css(grassCol))
+    gg.addColorStop(1, css(mixc(grassCol, [40, 50, 20], 0.3)))
+    ctx.fillStyle = gg
+    ctx.fillRect(0, horizon, W, H - horizon)
+
+    const zNear = Math.max(1.2, (CAM_H * focal) / (H - horizon + 2))
+    const px = (x: number, z: number) => cx + ((x - camX) * focal) / z
+    const py = (z: number) => horizon + (CAM_H * focal) / z
+
+    const quad = (xa: number, xb: number, z0: number, z1: number) => {
+      const y0 = py(z0)
+      const y1 = py(z1)
+      ctx.moveTo(px(xa, z0), y0)
+      ctx.lineTo(px(xb, z0), y0)
+      ctx.lineTo(px(xb, z1), y1)
+      ctx.lineTo(px(xa, z1), y1)
+      ctx.closePath()
+    }
+
+    ctx.fillStyle = css(mixc([170, 140, 100], grassCol, 0.3))
+    ctx.beginPath()
+    quad(-8.6, 8.6, zNear, FAR)
+    ctx.fill()
+    const asphalt: RGB = mixc([74, 74, 82], [52, 54, 62], this.rainAmt)
+    ctx.fillStyle = css(asphalt)
+    ctx.beginPath()
+    quad(-7.2, 7.2, zNear, FAR)
+    ctx.fill()
+
+    const seg = 6
+    const first = Math.floor(this.traveled / seg)
+    const count = Math.ceil(FAR / seg)
+    ctx.fillStyle = css(mixc(grassCol, [255, 255, 255], 0.08))
+    ctx.beginPath()
+    for (let k = count; k >= 0; k--) {
+      const idx = first + k
+      if (idx % 2) continue
+      let z0 = idx * seg - this.traveled
+      const z1 = z0 + seg
+      if (z1 < zNear || z0 > 200) continue
+      z0 = Math.max(z0, zNear)
+      quad(-60, -8.6, z0, z1)
+      quad(8.6, 60, z0, z1)
+    }
+    ctx.fill()
+
+    ctx.fillStyle = 'rgba(0,0,0,0.06)'
+    ctx.beginPath()
+    for (let k = count; k >= 0; k--) {
+      const idx = first + k
+      if (idx % 2) continue
+      let z0 = idx * seg - this.traveled
+      const z1 = z0 + seg
+      if (z1 < zNear) continue
+      z0 = Math.max(z0, zNear)
+      quad(-7.2, 7.2, z0, z1)
+    }
+    ctx.fill()
+
+    ctx.fillStyle = 'rgba(245,245,240,0.9)'
+    ctx.beginPath()
+    quad(-7.05, -6.85, zNear, FAR)
+    quad(6.85, 7.05, zNear, FAR)
+    for (let k = count; k >= 0; k--) {
+      const idx = first + k
+      if (idx % 2) continue
+      let z0 = idx * seg - this.traveled
+      const z1 = z0 + seg
+      if (z1 < zNear) continue
+      z0 = Math.max(z0, zNear)
+      quad(-3.58, -3.42, z0, z1)
+      quad(3.42, 3.58, z0, z1)
+    }
+    ctx.fill()
+    ctx.fillStyle = '#f2c230'
+    ctx.beginPath()
+    quad(-0.3, -0.15, zNear, FAR)
+    quad(0.15, 0.3, zNear, FAR)
+    ctx.fill()
+
+    const objs: Obj[] = []
+    const tr = this.traveled
+    const treeSpacing = 15
+    const tFirst = Math.floor(tr / treeSpacing)
+    for (let k = tFirst; k < tFirst + FAR / treeSpacing; k++) {
+      for (const side of [-1, 1]) {
+        const hs = hash(k * 1.37 + side * 9.1)
+        if (hs < 0.35) continue
+        const z = k * treeSpacing + hash(k * 2.3 + side) * 8 - tr
+        if (z < zNear || z > FAR) continue
+        const x = side * (12 + hash(k * 4.1 + side * 3) * 14)
+        objs.push({ z, kind: hs > 0.9 ? 1 : 0, x, a: hash(k * 7.3 + side), b: 0 })
+      }
+    }
+    const poleSp = 45
+    for (let k = Math.floor(tr / poleSp); k < (tr + FAR) / poleSp; k++) {
+      const z = k * poleSp - tr
+      if (z > zNear) objs.push({ z, kind: 2, x: 9.6, a: 0, b: 0 })
+    }
+    for (let k = Math.floor(tr / 200); k < (tr + 260) / 200; k++) {
+      const z = k * 200 + 80 - tr
+      if (z > zNear) objs.push({ z, kind: 3, x: -8, a: k, b: 0 })
+    }
+    for (let k = Math.floor(tr / 700); k < (tr + FAR) / 700 + 1; k++) {
+      const z = k * 700 + 340 - tr
+      if (z > zNear && z < FAR) objs.push({ z, kind: 4, x: -10.5, a: k * 700 + 340, b: 0 })
+    }
+    const npcRel = this.npcZ - tr
+    if (npcRel > zNear && npcRel < FAR) {
+      objs.push({ z: npcRel + 1.5, kind: 5, x: -11, a: this.npcIndex, b: 0 })
+      objs.push({ z: npcRel, kind: 6, x: -8.4, a: this.npcIndex, b: 0 })
+    }
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i]
+      const z = v.z - tr
+      if (z > zNear && z < FAR) objs.push({ z, kind: 10, x: v.x, a: i, b: 0 })
+    }
+    objs.sort((a, b) => b.z - a.z)
+
+    const lights: Light[] = []
+    const labels: { x: number; y: number; text: string; color: string }[] = []
+    const leaf = mixc(mixc(LEAF.summer, LEAF.monsoon, this.rainAmt), LEAF.winter, this.fogAmt)
+
+    for (const o of objs) {
+      const s = focal / o.z
+      const sx = cx + (o.x - camX) * s
+      const sy = horizon + CAM_H * s
+      if (sx < -s * 14 || sx > W + s * 14) continue
+      const fade = clamp(1 - (o.z - 320) / 240, 0, 1)
+      if (fade <= 0) continue
+      ctx.globalAlpha = fade
+      ctx.save()
+      ctx.translate(sx, sy)
+      ctx.scale(s, s)
+      switch (o.kind) {
+        case 0:
+          this.drawTree(ctx, leaf, o.a)
+          break
+        case 1:
+          this.drawPalm(ctx, leaf)
+          break
+        case 2:
+          this.drawPole(ctx)
+          break
+        case 3:
+          this.drawMilestone(ctx, o.a, s)
+          break
+        case 4:
+          this.drawSign(ctx, o.a, s)
+          break
+        case 5:
+          this.drawStall(ctx, o.a, s)
+          break
+        case 6: {
+          this.drawNpc(ctx, o.a)
+          if (o.z < 140) labels.push({ x: sx, y: sy - 2.2 * s, text: NPCS[o.a].name, color: NPCS[o.a].accent })
+          break
+        }
+        case 10: {
+          const v = this.vehicles[o.a]
+          this.drawVehicle(ctx, v, s)
+          const isFront = v.v < 0
+          const ly = isFront ? -1.0 : -1.15
+          const spread = v.kind === 'car' || v.kind === 'ocar' ? 0.75 : v.kind === 'auto' ? 0.5 : 1.0
+          for (const side of [-1, 1]) {
+            lights.push({
+              x: sx + side * spread * s,
+              y: sy + ly * s,
+              r: Math.max(3, s * (isFront ? 0.9 : 0.45)),
+              c: isFront ? '255,240,200' : '255,40,30',
+            })
+          }
+          break
+        }
+      }
+      ctx.restore()
+    }
+    ctx.globalAlpha = 1
+
+    if (this.fogAmt > 0.02) {
+      const fogCol = mixc([235, 238, 242], [70, 76, 96], night)
+      const fg = ctx.createLinearGradient(0, horizon - H * 0.2, 0, H)
+      fg.addColorStop(0, css(fogCol, 0))
+      fg.addColorStop(0.3, css(fogCol, 0.82 * this.fogAmt))
+      fg.addColorStop(0.55, css(fogCol, 0.45 * this.fogAmt))
+      fg.addColorStop(1, css(fogCol, 0.2 * this.fogAmt))
+      ctx.fillStyle = fg
+      ctx.fillRect(0, 0, W, H)
+    }
+
+    this.drawHood(ctx, night)
+    for (const b of this.birds) this.drawBird(ctx, b)
+
+    const dark = (1 - sky.light) * 0.78 + this.rainAmt * 0.12
+    if (dark > 0.01) {
+      ctx.fillStyle = `rgba(6,8,30,${dark})`
+      ctx.fillRect(0, 0, W, H)
+    }
+    if (sky.phase === 'sunset' || (this.time % 1 > 0.42 && this.time % 1 < 0.75)) {
+      const warm = clamp(1 - Math.abs((this.time % 1) - 0.58) / 0.12, 0, 1)
+      ctx.fillStyle = `rgba(255,110,40,${warm * 0.12})`
+      ctx.fillRect(0, 0, W, H)
+    }
+
+    if (night > 0.15) {
+      ctx.globalCompositeOperation = 'lighter'
+      const hy = this.hoodEdge(cx)
+      const farZ = 55
+      const cone = ctx.createLinearGradient(0, hy, 0, py(farZ))
+      cone.addColorStop(0, `rgba(255,236,190,${0.32 * night})`)
+      cone.addColorStop(1, 'rgba(255,236,190,0)')
+      ctx.fillStyle = cone
+      ctx.beginPath()
+      ctx.moveTo(cx - W * 0.42, hy + 4)
+      ctx.lineTo(cx + W * 0.42, hy + 4)
+      ctx.lineTo(px(camX + 5, farZ), py(farZ))
+      ctx.lineTo(px(camX - 5, farZ), py(farZ))
+      ctx.closePath()
+      ctx.fill()
+      for (const l of lights) {
+        const r = l.r * (2.5 + night * 2)
+        const rg = ctx.createRadialGradient(l.x, l.y, 0, l.x, l.y, r)
+        rg.addColorStop(0, `rgba(${l.c},${0.85 * night})`)
+        rg.addColorStop(1, `rgba(${l.c},0)`)
+        ctx.fillStyle = rg
+        ctx.fillRect(l.x - r, l.y - r, r * 2, r * 2)
+      }
+      ctx.globalCompositeOperation = 'source-over'
+    }
+
+    ctx.font = `600 ${Math.max(11, Math.min(14, H * 0.018))}px ui-sans-serif, system-ui`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    for (const lb of labels) {
+      const tw = ctx.measureText(lb.text).width + 16
+      const y = Math.max(H * 0.2, lb.y - 14)
+      ctx.fillStyle = 'rgba(14,10,22,0.75)'
+      ctx.beginPath()
+      ctx.roundRect(lb.x - tw / 2, y - 11, tw, 22, 11)
+      ctx.fill()
+      ctx.strokeStyle = lb.color
+      ctx.lineWidth = 1.5
+      ctx.stroke()
+      ctx.fillStyle = '#fff'
+      ctx.fillText(lb.text, lb.x, y + 1)
+    }
+
+    if (this.rainAmt > 0.02) {
+      const top = H * 0.08
+      const bottom = H * LAYOUT.hood
+      ctx.strokeStyle = `rgba(210,220,240,${0.35 * this.rainAmt})`
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      const n = Math.round(this.streaks.length * this.rainAmt)
+      const slant = 6 + this.steer * 8
+      for (let i = 0; i < n; i++) {
+        const s = this.streaks[i]
+        const x = s.x * W
+        const y = top + s.y * (bottom - top)
+        const len = (10 + this.speed * 0.15) * s.l
+        ctx.moveTo(x, y)
+        ctx.lineTo(x - slant * s.l, y + len)
+      }
+      ctx.stroke()
+      for (const d of this.drops) {
+        ctx.fillStyle = 'rgba(220,235,255,0.18)'
+        ctx.beginPath()
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillStyle = 'rgba(255,255,255,0.55)'
+        ctx.fillRect(d.x - d.r * 0.35, d.y - d.r * 0.45, Math.max(1, d.r * 0.4), Math.max(1, d.r * 0.4))
+      }
+      const L = this.wiperLen()
+      for (const [pxv, pyv] of this.wiperPivots()) {
+        const tx = pxv + Math.cos(this.wiper) * L
+        const ty = pyv - Math.sin(this.wiper) * L
+        ctx.strokeStyle = '#121214'
+        ctx.lineCap = 'round'
+        ctx.lineWidth = 5
+        ctx.beginPath()
+        ctx.moveTo(pxv, pyv)
+        ctx.lineTo(tx, ty)
+        ctx.stroke()
+        ctx.lineWidth = 3
+        ctx.strokeStyle = '#000'
+        ctx.beginPath()
+        ctx.moveTo(pxv + Math.cos(this.wiper) * L * 0.25, pyv - Math.sin(this.wiper) * L * 0.25)
+        ctx.lineTo(tx, ty)
+        ctx.stroke()
+      }
+    }
+  }
+
+  private drawHood(ctx: CanvasRenderingContext2D, night: number) {
+    const W = this.w
+    const H = this.h
+    ctx.beginPath()
+    ctx.moveTo(0, H)
+    for (let x = 0; x <= W; x += 20) ctx.lineTo(x, this.hoodEdge(x))
+    ctx.lineTo(W, this.hoodEdge(W))
+    ctx.lineTo(W, H)
+    ctx.closePath()
+    const top = this.hoodEdge(W / 2)
+    const hg = ctx.createLinearGradient(0, top, 0, H * LAYOUT.dash)
+    hg.addColorStop(0, '#e2342f')
+    hg.addColorStop(0.35, '#b3122e')
+    hg.addColorStop(1, '#5e0816')
+    ctx.fillStyle = hg
+    ctx.fill()
+    ctx.lineWidth = 3
+    ctx.strokeStyle = '#ffc93c'
+    ctx.beginPath()
+    for (let x = 0; x <= W; x += 20) {
+      const y = this.hoodEdge(x) + H * 0.012
+      if (x === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.stroke()
+    ctx.strokeStyle = '#10a39a'
+    ctx.beginPath()
+    for (let x = 0; x <= W; x += 20) {
+      const y = this.hoodEdge(x) + H * 0.022
+      if (x === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.stroke()
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    for (let x = W * 0.1; x <= W * 0.9; x += 20) {
+      const y = this.hoodEdge(x) + 1.5
+      if (x === W * 0.1) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.stroke()
+    const mx = W / 2
+    const my = top + H * 0.035
+    ctx.fillStyle = night > 0.4 ? '#ffe9a8' : '#d9d9de'
+    ctx.beginPath()
+    ctx.ellipse(mx, my, H * 0.018, H * 0.011, 0, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#c8102e'
+    ctx.beginPath()
+    ctx.ellipse(mx, my, H * 0.01, H * 0.006, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  private drawBird(ctx: CanvasRenderingContext2D, b: Bird) {
+    const size = clamp(this.h * 0.028, 12, 26)
+    const palette = [
+      ['#1b1b22', '#4a4a55', '#2a2a2a'],
+      ['#8a5a3a', '#e0c19a', '#e8a33c'],
+      ['#2fbf4a', '#8be39a', '#e5322d'],
+    ][b.kind]
+    ctx.save()
+    ctx.translate(b.x, b.y)
+    ctx.scale(b.flip, 1)
+    const flying = b.state !== 'perch'
+    const flap = flying ? Math.sin(b.t * 28) : 0
+    const peck = !flying && Math.sin(b.t * 2.3 + b.fx * 10) > 0.92 ? size * 0.12 : 0
+    if (!flying) {
+      ctx.strokeStyle = '#e8a33c'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(-size * 0.1, -size * 0.25)
+      ctx.lineTo(-size * 0.12, 0)
+      ctx.moveTo(size * 0.1, -size * 0.25)
+      ctx.lineTo(size * 0.12, 0)
+      ctx.stroke()
+    }
+    const by = flying ? 0 : -size * 0.5
+    ctx.fillStyle = palette[0]
+    ctx.beginPath()
+    ctx.moveTo(-size * 0.45, by - size * 0.05)
+    ctx.lineTo(-size * 0.95, by + size * 0.15)
+    ctx.lineTo(-size * 0.4, by + size * 0.15)
+    ctx.closePath()
+    ctx.fill()
+    ctx.beginPath()
+    ctx.ellipse(0, by, size * 0.52, size * 0.32, -0.15, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = palette[1]
+    ctx.beginPath()
+    ctx.ellipse(size * 0.1, by + size * 0.1, size * 0.3, size * 0.16, 0, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = palette[0]
+    ctx.beginPath()
+    ctx.arc(size * 0.45, by - size * 0.28 + peck, size * 0.24, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = palette[2]
+    ctx.beginPath()
+    ctx.moveTo(size * 0.64, by - size * 0.32 + peck)
+    ctx.lineTo(size * 0.9, by - size * 0.24 + peck)
+    ctx.lineTo(size * 0.64, by - size * 0.18 + peck)
+    ctx.closePath()
+    ctx.fill()
+    ctx.fillStyle = '#fff'
+    ctx.beginPath()
+    ctx.arc(size * 0.52, by - size * 0.33 + peck, size * 0.06, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#000'
+    ctx.beginPath()
+    ctx.arc(size * 0.53, by - size * 0.33 + peck, size * 0.03, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = palette[0]
+    ctx.beginPath()
+    if (flying) {
+      ctx.moveTo(-size * 0.2, by)
+      ctx.lineTo(size * 0.2, by)
+      ctx.lineTo(-size * 0.1, by - size * 0.9 * flap)
+    } else {
+      ctx.ellipse(-size * 0.08, by - size * 0.02, size * 0.34, size * 0.16, -0.3, 0, Math.PI * 2)
+    }
+    ctx.fill()
+    ctx.restore()
+  }
+
+  private drawTree(ctx: CanvasRenderingContext2D, leaf: RGB, seed: number) {
+    const hgt = 0.8 + seed * 0.6
+    ctx.fillStyle = '#5a3a22'
+    ctx.fillRect(-0.25, -2.6 * hgt, 0.5, 2.6 * hgt)
+    const c1 = css(leaf)
+    const c2 = css(mixc(leaf, [255, 255, 200], 0.15))
+    ctx.fillStyle = c1
+    ctx.beginPath()
+    ctx.arc(0, -4 * hgt, 2.3 * hgt, 0, Math.PI * 2)
+    ctx.arc(-1.4 * hgt, -3.2 * hgt, 1.6 * hgt, 0, Math.PI * 2)
+    ctx.arc(1.5 * hgt, -3.4 * hgt, 1.7 * hgt, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = c2
+    ctx.beginPath()
+    ctx.arc(-0.6 * hgt, -4.6 * hgt, 1.1 * hgt, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  private drawPalm(ctx: CanvasRenderingContext2D, leaf: RGB) {
+    ctx.strokeStyle = '#6b4a2b'
+    ctx.lineWidth = 0.4
+    ctx.beginPath()
+    ctx.moveTo(0, 0)
+    ctx.quadraticCurveTo(0.8, -4, 0.4, -8)
+    ctx.stroke()
+    ctx.strokeStyle = css(leaf)
+    ctx.lineWidth = 0.35
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2
+      ctx.beginPath()
+      ctx.moveTo(0.4, -8)
+      ctx.quadraticCurveTo(0.4 + Math.cos(a) * 1.8, -8.8 + Math.sin(a) * 0.6, 0.4 + Math.cos(a) * 3, -7.2 + Math.abs(Math.sin(a)) * 0.6)
+      ctx.stroke()
+    }
+  }
+
+  private drawPole(ctx: CanvasRenderingContext2D) {
+    ctx.fillStyle = '#6d6d72'
+    ctx.fillRect(-0.12, -9, 0.24, 9)
+    ctx.fillRect(-1.4, -8.6, 2.8, 0.15)
+  }
+
+  private drawMilestone(ctx: CanvasRenderingContext2D, k: number, s: number) {
+    ctx.fillStyle = '#f5f5f0'
+    ctx.fillRect(-0.3, -0.75, 0.6, 0.75)
+    ctx.fillStyle = '#f2c230'
+    ctx.beginPath()
+    ctx.moveTo(-0.3, -0.75)
+    ctx.arc(0, -0.75, 0.3, Math.PI, 0)
+    ctx.closePath()
+    ctx.fill()
+    if (s > 30) {
+      ctx.fillStyle = '#222'
+      ctx.textAlign = 'center'
+      textM(ctx, String(Math.floor((k * 200) / 1000) % ROUTE_KM), 0, -0.3, 0.22, s)
+    }
+  }
+
+  private drawSign(ctx: CanvasRenderingContext2D, worldZ: number, s: number) {
+    ctx.fillStyle = '#8a8a90'
+    ctx.fillRect(-2.2, -3.2, 0.18, 3.2)
+    ctx.fillRect(2.0, -3.2, 0.18, 3.2)
+    ctx.fillStyle = '#0d6b3b'
+    ctx.fillRect(-2.8, -5.6, 5.6, 2.6)
+    ctx.strokeStyle = '#fff'
+    ctx.lineWidth = 0.08
+    ctx.strokeRect(-2.65, -5.45, 5.3, 2.3)
+    if (s > 4) {
+      const km = (worldZ / 1000) % ROUTE_KM
+      const next = CITIES.find((c) => c.km > km + 0.4) ?? CITIES[1]
+      const dist = Math.max(1, Math.round(((next.km - km) + ROUTE_KM) % ROUTE_KM))
+      ctx.fillStyle = '#fff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      textM(ctx, next.hindi, -2.4, -4.85, 0.62, s)
+      textM(ctx, next.name.toUpperCase(), -2.4, -3.85, 0.6, s)
+      ctx.textAlign = 'right'
+      textM(ctx, `${dist}`, 2.45, -4.35, 0.8, s)
+      textM(ctx, 'KM', 2.45, -3.65, 0.36, s)
+    }
+  }
+
+  private drawStall(ctx: CanvasRenderingContext2D, i: number, s: number) {
+    const npc = NPCS[i]
+    ctx.fillStyle = '#5a3a22'
+    ctx.fillRect(-2.6, -2.8, 0.18, 2.8)
+    ctx.fillRect(2.4, -2.8, 0.18, 2.8)
+    ctx.fillStyle = '#b88a4a'
+    ctx.beginPath()
+    ctx.moveTo(-3.2, -2.7)
+    ctx.lineTo(3.2, -2.7)
+    ctx.lineTo(2.4, -3.6)
+    ctx.lineTo(-2.4, -3.6)
+    ctx.closePath()
+    ctx.fill()
+    ctx.fillStyle = '#8b5a2b'
+    ctx.fillRect(-2.5, -1.1, 5, 1.1)
+    ctx.fillStyle = npc.accent
+    for (let k = 0; k < 5; k++) ctx.fillRect(-2.3 + k * 1, -1.0, 0.5, 0.12)
+    ctx.fillStyle = '#c8102e'
+    ctx.fillRect(-2.4, -4.6, 4.8, 0.9)
+    if (s > 6) {
+      ctx.fillStyle = '#ffc93c'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      textM(ctx, npc.stall, 0, -4.15, 0.42, s)
+    }
+    ctx.fillStyle = '#d0d0d0'
+    ctx.fillRect(-1.6, -1.5, 0.5, 0.4)
+    ctx.fillStyle = '#f2e6c8'
+    for (let k = 0; k < 3; k++) ctx.fillRect(-0.6 + k * 0.35, -1.35, 0.2, 0.25)
+  }
+
+  private drawNpc(ctx: CanvasRenderingContext2D, i: number) {
+    const npc = NPCS[i]
+    const wave = Math.sin(this.frame * 0.12) * 0.5
+    ctx.fillStyle = npc.bottomColor
+    ctx.fillRect(-0.22, -0.9, 0.18, 0.9)
+    ctx.fillRect(0.04, -0.9, 0.18, 0.9)
+    ctx.fillStyle = npc.topColor
+    ctx.beginPath()
+    ctx.moveTo(-0.36, -0.55)
+    ctx.lineTo(0.36, -0.55)
+    ctx.lineTo(0.3, -1.45)
+    ctx.lineTo(-0.3, -1.45)
+    ctx.closePath()
+    ctx.fill()
+
+    if (npc.outfit === 'traditional-saree') {
+      ctx.strokeStyle = '#ffd166'
+      ctx.lineWidth = 0.08
+      ctx.beginPath()
+      ctx.moveTo(-0.26, -1.42)
+      ctx.lineTo(0.3, -0.6)
+      ctx.stroke()
+    } else if (npc.outfit === 'chai-wala') {
+      ctx.fillStyle = '#c8102e'
+      ctx.fillRect(-0.26, -1.45, 0.14, 0.8)
+    }
+
+    ctx.strokeStyle = npc.outfit.includes('hoodie') ? npc.topColor : npc.skin
+    ctx.lineWidth = 0.12
+    ctx.lineCap = 'round'
+    ctx.beginPath()
+    ctx.moveTo(-0.3, -1.35)
+    ctx.lineTo(-0.45, -0.75)
+    ctx.moveTo(0.3, -1.35)
+    ctx.lineTo(0.3 + Math.cos(-1.2 + wave) * 0.55, -1.35 + Math.sin(-1.2 + wave) * 0.55)
+    ctx.stroke()
+    ctx.fillStyle = npc.skin
+    ctx.beginPath()
+    ctx.arc(0, -1.68, 0.2, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = npc.hair
+    ctx.beginPath()
+    ctx.arc(0, -1.74, 0.21, Math.PI, 0)
+    ctx.fill()
+    if (npc.id === 'sam') ctx.fillRect(-0.22, -1.75, 0.1, 0.4)
+  }
+
+  private drawVehicle(ctx: CanvasRenderingContext2D, v: Vehicle, s: number) {
+    const detail = s > 6
+    ctx.fillStyle = '#141414'
+    if (v.kind === 'truck') {
+      ctx.fillRect(-1.2, -0.85, 0.5, 0.85)
+      ctx.fillRect(0.7, -0.85, 0.5, 0.85)
+      ctx.fillStyle = v.color
+      ctx.fillRect(-1.25, -3.6, 2.5, 2.7)
+      ctx.fillStyle = v.color2
+      ctx.fillRect(-1.25, -3.6, 2.5, 0.35)
+      ctx.fillStyle = '#ffc93c'
+      ctx.fillRect(-1.25, -3.25, 2.5, 0.08)
+      ctx.fillStyle = '#2b2b2b'
+      ctx.fillRect(-1.32, -1.0, 2.64, 0.22)
+      ctx.fillStyle = '#ff2a1f'
+      ctx.fillRect(-1.15, -1.3, 0.28, 0.2)
+      ctx.fillRect(0.87, -1.3, 0.28, 0.2)
+      ctx.fillStyle = '#111'
+      ctx.beginPath()
+      ctx.moveTo(-0.15, -0.78)
+      ctx.lineTo(0.15, -0.78)
+      ctx.lineTo(0, -0.45)
+      ctx.fill()
+      if (detail) {
+        ctx.fillStyle = '#fff'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        textM(ctx, 'HORN OK PLEASE', 0, -2.25, 0.3, s)
+        ctx.fillStyle = '#ffe9a8'
+        textM(ctx, 'USE DIPPER AT NIGHT', 0, -1.75, 0.17, s)
+        ctx.fillStyle = v.color2
+        ctx.beginPath()
+        ctx.arc(-0.8, -2.85, 0.15, 0, Math.PI * 2)
+        ctx.arc(0.8, -2.85, 0.15, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    } else if (v.kind === 'car') {
+      ctx.fillRect(-0.85, -0.4, 0.35, 0.4)
+      ctx.fillRect(0.5, -0.4, 0.35, 0.4)
+      ctx.fillStyle = v.color
+      ctx.fillRect(-0.9, -1.15, 1.8, 0.85)
+      ctx.beginPath()
+      ctx.moveTo(-0.72, -1.15)
+      ctx.lineTo(-0.55, -1.5)
+      ctx.lineTo(0.55, -1.5)
+      ctx.lineTo(0.72, -1.15)
+      ctx.fill()
+      ctx.fillStyle = '#1e2a38'
+      ctx.beginPath()
+      ctx.moveTo(-0.6, -1.17)
+      ctx.lineTo(-0.48, -1.43)
+      ctx.lineTo(0.48, -1.43)
+      ctx.lineTo(0.6, -1.17)
+      ctx.fill()
+      ctx.fillStyle = '#ff2a1f'
+      ctx.fillRect(-0.85, -1.05, 0.25, 0.14)
+      ctx.fillRect(0.6, -1.05, 0.25, 0.14)
+      ctx.fillStyle = '#f4f4f4'
+      ctx.fillRect(-0.25, -0.75, 0.5, 0.15)
+    } else if (v.kind === 'auto') {
+      ctx.fillRect(-0.6, -0.35, 0.25, 0.35)
+      ctx.fillRect(0.35, -0.35, 0.25, 0.35)
+      ctx.fillStyle = '#f2c230'
+      ctx.fillRect(-0.65, -1.0, 1.3, 0.7)
+      ctx.fillStyle = '#1f6f3a'
+      ctx.fillRect(-0.65, -1.15, 1.3, 0.15)
+      ctx.fillStyle = '#141414'
+      ctx.beginPath()
+      ctx.moveTo(-0.65, -1.15)
+      ctx.quadraticCurveTo(0, -2.0, 0.65, -1.15)
+      ctx.fill()
+      ctx.fillStyle = '#ff2a1f'
+      ctx.fillRect(-0.55, -0.6, 0.15, 0.1)
+      ctx.fillRect(0.4, -0.6, 0.15, 0.1)
+    } else if (v.kind === 'otruck') {
+      ctx.fillRect(-1.2, -0.8, 0.45, 0.8)
+      ctx.fillRect(0.75, -0.8, 0.45, 0.8)
+      ctx.fillStyle = v.color
+      ctx.fillRect(-1.25, -3.2, 2.5, 2.45)
+      ctx.fillStyle = v.color2
+      ctx.beginPath()
+      ctx.moveTo(-1.25, -3.2)
+      ctx.quadraticCurveTo(0, -4.0, 1.25, -3.2)
+      ctx.fill()
+      ctx.fillStyle = '#ffc93c'
+      ctx.fillRect(-1.25, -3.25, 2.5, 0.08)
+      ctx.fillStyle = '#284b6b'
+      ctx.fillRect(-1.08, -3.05, 2.16, 0.95)
+      ctx.fillStyle = 'rgba(255,255,255,0.25)'
+      ctx.fillRect(-1.0, -3.0, 0.6, 0.85)
+      ctx.fillStyle = '#c9c9cf'
+      ctx.fillRect(-0.7, -1.75, 1.4, 0.55)
+      ctx.fillStyle = '#fff6d6'
+      ctx.beginPath()
+      ctx.arc(-1.0, -1.0, 0.16, 0, Math.PI * 2)
+      ctx.arc(1.0, -1.0, 0.16, 0, Math.PI * 2)
+      ctx.fill()
+    } else if (v.kind === 'bus') {
+      ctx.fillRect(-1.2, -0.7, 0.45, 0.7)
+      ctx.fillRect(0.75, -0.7, 0.45, 0.7)
+      ctx.fillStyle = v.color
+      ctx.fillRect(-1.3, -3.3, 2.6, 2.6)
+      ctx.fillStyle = '#f5f5f0'
+      ctx.fillRect(-1.3, -1.6, 2.6, 0.25)
+      ctx.fillStyle = '#23384f'
+      ctx.fillRect(-1.15, -3.1, 2.3, 1.3)
+      ctx.fillStyle = '#ffc93c'
+      ctx.fillRect(-0.9, -3.28, 1.8, 0.2)
+      ctx.fillStyle = '#fff6d6'
+      ctx.beginPath()
+      ctx.arc(-1.0, -1.0, 0.15, 0, Math.PI * 2)
+      ctx.arc(1.0, -1.0, 0.15, 0, Math.PI * 2)
+      ctx.fill()
+    } else {
+      ctx.fillRect(-0.85, -0.4, 0.35, 0.4)
+      ctx.fillRect(0.5, -0.4, 0.35, 0.4)
+      ctx.fillStyle = v.color
+      ctx.fillRect(-0.9, -1.1, 1.8, 0.8)
+      ctx.beginPath()
+      ctx.moveTo(-0.7, -1.1)
+      ctx.lineTo(-0.5, -1.45)
+      ctx.lineTo(0.5, -1.45)
+      ctx.lineTo(0.7, -1.1)
+      ctx.fill()
+      ctx.fillStyle = '#2a3e55'
+      ctx.beginPath()
+      ctx.moveTo(-0.6, -1.12)
+      ctx.lineTo(-0.45, -1.4)
+      ctx.lineTo(0.45, -1.4)
+      ctx.lineTo(0.6, -1.12)
+      ctx.fill()
+      ctx.fillStyle = '#fff6d6'
+      ctx.fillRect(-0.85, -0.95, 0.28, 0.14)
+      ctx.fillRect(0.57, -0.95, 0.28, 0.14)
+    }
+  }
+
+  private drawMirrors() {
+    const sky = this.skyAt()
+    const night = clamp((1 - sky.light) / 0.74, 0, 1)
+    for (let side = 0; side < 2; side++) {
+      const c = this.mirrors[side]
+      if (!c || !c.width) continue
+      const ctx = c.getContext('2d')
+      if (!ctx) continue
+      const w = c.width
+      const h = c.height
+      const hz = h * 0.42
+      const g = ctx.createLinearGradient(0, 0, 0, hz)
+      g.addColorStop(0, css(mixc(sky.top, [120, 128, 140], this.rainAmt * 0.5)))
+      g.addColorStop(1, css(mixc(sky.bot, [170, 176, 186], this.rainAmt * 0.5)))
+      ctx.fillStyle = g
+      ctx.fillRect(0, 0, w, hz)
+      const grass = mixc(mixc(GRASS.summer, GRASS.monsoon, this.rainAmt), GRASS.winter, this.fogAmt)
+      ctx.fillStyle = css(grass)
+      ctx.fillRect(0, hz, w, h - hz)
+      const vpx = side === 0 ? w * 0.62 : w * 0.38
+      ctx.fillStyle = '#4a4a52'
+      ctx.beginPath()
+      ctx.moveTo(side === 0 ? -w * 0.4 : w * 0.1, h)
+      ctx.lineTo(side === 0 ? w * 0.9 : w * 1.4, h)
+      ctx.lineTo(vpx + w * 0.04, hz)
+      ctx.lineTo(vpx - w * 0.04, hz)
+      ctx.closePath()
+      ctx.fill()
+      const off = (this.traveled / 6) % 1
+      ctx.fillStyle = '#f0f0ea'
+      for (let i = 0; i < 6; i++) {
+        const p = (i + off) / 6
+        const p2 = (i + off + 0.45) / 6
+        const y1 = hz + (h - hz) * p * p
+        const y2 = hz + (h - hz) * p2 * p2
+        const baseX = side === 0 ? w * 0.25 : w * 0.75
+        const x1 = vpx + (baseX - vpx) * p * p
+        const x2 = vpx + (baseX - vpx) * p2 * p2
+        ctx.beginPath()
+        ctx.moveTo(x1 - 1, y1)
+        ctx.lineTo(x1 + 1, y1)
+        ctx.lineTo(x2 + 2, y2)
+        ctx.lineTo(x2 - 2, y2)
+        ctx.fill()
+      }
+      ctx.fillStyle = css(mixc(LEAF.summer, LEAF.monsoon, this.rainAmt))
+      for (let i = 0; i < 4; i++) {
+        const p = ((i + (this.traveled / 15) % 1) / 4) ** 2
+        const x = side === 0 ? vpx - (vpx + w * 0.2) * p : vpx + (w * 1.2 - vpx) * p
+        const y = hz - 2 + (h - hz) * p * 0.3
+        ctx.beginPath()
+        ctx.arc(x, y - h * 0.15 * (0.3 + p), h * 0.05 + h * 0.2 * p, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.fillStyle = '#c8102e'
+      const bw = w * 0.22
+      if (side === 0) ctx.fillRect(w - bw, 0, bw, h)
+      else ctx.fillRect(0, 0, bw, h)
+      ctx.fillStyle = '#ffc93c'
+      if (side === 0) ctx.fillRect(w - bw, h * 0.5, bw, h * 0.06)
+      else ctx.fillRect(0, h * 0.5, bw, h * 0.06)
+      ctx.fillStyle = '#10a39a'
+      if (side === 0) ctx.fillRect(w - bw, h * 0.6, bw, h * 0.05)
+      else ctx.fillRect(0, h * 0.6, bw, h * 0.05)
+      if (this.fogAmt > 0.02) {
+        ctx.fillStyle = `rgba(230,234,240,${this.fogAmt * 0.45})`
+        ctx.fillRect(0, 0, w, h)
+      }
+      const dark = (1 - sky.light) * 0.75
+      ctx.fillStyle = `rgba(6,8,30,${dark})`
+      ctx.fillRect(0, 0, w, h)
+      for (const v of this.vehicles) {
+        const dz = this.traveled - v.z
+        if (dz > 2 && dz < 90) {
+          const p = clamp(1 - dz / 90, 0.05, 1)
+          const mx = vpx + (side === 0 ? -1 : 1) * (1 - p) * w * 0.12
+          const my = hz + (h - hz) * p * p * 0.85
+          ctx.fillStyle = v.color
+          ctx.fillRect(mx - 6 * p, my - 5 * p, 12 * p, 6 * p)
+          if (night > 0.25) {
+            ctx.fillStyle = `rgba(255,244,200,${0.75 * night})`
+            ctx.beginPath()
+            ctx.arc(mx - 3 * p, my - 1 * p, 2.2 * p, 0, Math.PI * 2)
+            ctx.arc(mx + 3 * p, my - 1 * p, 2.2 * p, 0, Math.PI * 2)
+            ctx.fill()
+          }
+        }
+      }
+      if (this.rainAmt > 0.15) {
+        ctx.fillStyle = `rgba(210,230,255,${this.rainAmt * 0.35})`
+        for (let d = 0; d < 8; d++) {
+          const rx = ((d * 37 + this.frame) % Math.max(1, w))
+          const ry = ((d * 53 + this.frame * 2) % Math.max(1, h))
+          ctx.beginPath()
+          ctx.arc(rx, ry, 1.5, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+      const sheen = ctx.createLinearGradient(0, 0, w, h)
+      sheen.addColorStop(0, 'rgba(255,255,255,0.18)')
+      sheen.addColorStop(0.4, 'rgba(255,255,255,0)')
+      ctx.fillStyle = sheen
+      ctx.fillRect(0, 0, w, h)
+    }
+  }
+
+  private setText(key: string, el: HTMLElement | null | undefined, v: string) {
+    if (!el || this.hudCache[key] === v) return
+    this.hudCache[key] = v
+    el.textContent = v
+  }
+
+  private updateHud() {
+    const h = this.hud
+    this.setText('speed', h.speed, String(Math.round(this.speed)))
+    this.setText('rpm', h.rpmText, (this.rpm * 4).toFixed(1))
+    this.setText('dist', h.distance, (this.traveled / 1000).toFixed(2))
+    const hours = (6 + (this.time % 1) * 24) % 24
+    const hh = Math.floor(hours)
+    const mm = Math.floor((hours - hh) * 60)
+    this.setText('clock', h.clock, `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`)
+    const gear = this.speed < 0.5 ? 'P' : 'D'
+    if (h.gear && this.hudCache.gear !== gear) {
+      this.hudCache.gear = gear
+      h.gear.dataset.gear = gear
+    }
+    if (h.needle) h.needle.setAttribute('transform', `rotate(${(-120 + clamp(this.speed / 140, 0, 1) * 240).toFixed(1)} 60 60)`)
+    if (h.rpm) h.rpm.style.transform = `scaleX(${this.rpm.toFixed(3)})`
+    if (h.fuel) h.fuel.style.transform = `scaleX(${(this.fuel / 100).toFixed(3)})`
+    if (h.wheel) h.wheel.style.transform = `rotate(${(this.steer * 130).toFixed(1)}deg)`
+    if (h.root && this.frame % 2 === 0) h.root.style.setProperty('--sway', `${(-this.steer * 10).toFixed(1)}deg`)
+    if (h.mapPath && h.mapDot && this.frame % 6 === 0) {
+      if (!this.mapLen) this.mapLen = h.mapPath.getTotalLength()
+      const p = ((this.traveled / 1000) % ROUTE_KM) / ROUTE_KM
+      const pt = h.mapPath.getPointAtLength(p * this.mapLen)
+      h.mapDot.setAttribute('cx', pt.x.toFixed(1))
+      h.mapDot.setAttribute('cy', pt.y.toFixed(1))
+    }
+  }
+}
