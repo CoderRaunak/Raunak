@@ -9,6 +9,28 @@ const LANES_SAME = [-5.25, -1.75]
 const LANES_ONCOMING = [1.75, 5.25]
 const ZEBRA_SPACING = 180
 const ZEBRA_OFFSET = 110
+const BRIDGE_SPACING = 360
+const BRIDGE_OFFSET = 215
+const BRANCH_SPACING = 230
+const BRANCH_OFFSET = 140
+const BRIDGE_NAMES = [
+  'BEGUSARAI FLYOVER',
+  'NH-19 EXPRESS OVERBRIDGE',
+  'PATNA BYPASS OVERPASS',
+  'GANGA LINK FLYOVER',
+]
+const BRANCH_PAVED_NAMES = [
+  'BEGUSARAI LINK RD',
+  'BARAUNI BYPASS',
+  'MOKAMA SERVICE RD',
+  'HAJIPUR BRANCH',
+]
+const BRANCH_DIRT_NAMES = [
+  'VILLAGE KACCHA RD',
+  'GANGA GHAT TRAIL',
+  'DHABA OFF-ROAD TRACK',
+  'FIELDS MUD TRAIL',
+]
 const PHASE_T: Record<Phase, number> = { morning: 0, afternoon: 0.25, sunset: 0.5, night: 0.75 }
 
 type RGB = [number, number, number]
@@ -83,6 +105,8 @@ type Bird = {
 }
 type Light = { x: number; y: number; r: number; c: string; a?: number }
 type Obj = { z: number; kind: number; x: number; a: number; b: number }
+type SurfaceKind = 'highway' | 'branch-paved' | 'branch-dirt' | 'shoulder' | 'offroad'
+type DustPuff = { x: number; y: number; vx: number; vy: number; r: number; life: number; maxLife: number; mud: boolean }
 type Crosser = {
   k: number
   z: number
@@ -172,6 +196,9 @@ export class DriveEngine {
 
   private vehicles: Vehicle[] = []
   private crossers: Crosser[] = []
+  private dust: DustPuff[] = []
+  private surface: SurfaceKind = 'highway'
+  private surfaceLabel = ''
   private hornAlert = 0
   private birds: Bird[] = []
   private birdTimer = 5
@@ -408,6 +435,69 @@ export class DriveEngine {
     }
   }
 
+  private branchMeta(k: number) {
+    const worldZ = k * BRANCH_SPACING + BRANCH_OFFSET
+    const side: -1 | 1 = k % 2 === 0 ? -1 : 1
+    const kind: 'paved' | 'dirt' = hash(k * 4.71 + 1.3) > 0.45 ? 'paved' : 'dirt'
+    const width = kind === 'paved' ? 7.2 : 5.8
+    const names = kind === 'paved' ? BRANCH_PAVED_NAMES : BRANCH_DIRT_NAMES
+    const name = names[Math.abs(k) % names.length]
+    return { k, worldZ, side, kind, width, name }
+  }
+
+  private branchCenterX(b: { side: -1 | 1; kind: 'paved' | 'dirt' }, dz: number): number {
+    // Curves off from main highway shoulder (dz = 0) into a drivable sideways branch / off-road corridor
+    if (dz <= 0) return b.side * 7.4
+    if (dz < 28) {
+      const u = smooth(dz / 28)
+      return b.side * (7.4 + u * 8.6)
+    }
+    // Gentle outward sweep along the branch so truck can cruise off-road along it for ~100m
+    return b.side * (16.0 + Math.min(dz - 28, 80) * 0.08)
+  }
+
+  private isNearBridge(worldZ: number, margin = 24): boolean {
+    const k = Math.round((worldZ - BRIDGE_OFFSET) / BRIDGE_SPACING)
+    if (k < 0) return false
+    return Math.abs(worldZ - (k * BRIDGE_SPACING + BRIDGE_OFFSET)) < margin
+  }
+
+  private isNearBranchMouth(worldZ: number, side: number, margin = 26): boolean {
+    const k = Math.round((worldZ - BRANCH_OFFSET) / BRANCH_SPACING)
+    if (k < 0) return false
+    const b = this.branchMeta(k)
+    if (b.side !== side) return false
+    const dz = worldZ - b.worldZ
+    return dz > -margin && dz < 108
+  }
+
+  private surfaceAt(worldZ: number, x: number): { kind: SurfaceKind; label: string } {
+    const ax = Math.abs(x)
+    if (ax <= 7.25) return { kind: 'highway', label: '' }
+
+    // Check if truck is on one of the sideways highway branches or kaccha trails
+    const k = Math.round((worldZ - BRANCH_OFFSET) / BRANCH_SPACING)
+    for (const ck of [k - 1, k, k + 1]) {
+      if (ck < 0) continue
+      const b = this.branchMeta(ck)
+      if (Math.sign(x) !== b.side) continue
+      const dz = worldZ - b.worldZ
+      if (dz >= -10 && dz <= 112) {
+        const cxBranch = this.branchCenterX(b, dz)
+        const halfW = b.width * 0.55 + (dz < 16 ? 2.4 : 0.8)
+        if (Math.abs(x - cxBranch) <= halfW) {
+          return {
+            kind: b.kind === 'paved' ? 'branch-paved' : 'branch-dirt',
+            label: b.kind === 'paved' ? `SIDE HIGHWAY • ${b.name}` : `KACCHA BRANCH • ${b.name}`,
+          }
+        }
+      }
+    }
+
+    if (ax <= 9.2) return { kind: 'shoulder', label: 'GRAVEL SHOULDER' }
+    return { kind: 'offroad', label: this.rainAmt > 0.3 ? 'OFF-ROAD • MUD & FIELDS' : 'OFF-ROAD • DIRT & FIELDS' }
+  }
+
   private update(dt: number) {
     this.frame++
     if (this.timeTarget === null) {
@@ -493,13 +583,66 @@ export class DriveEngine {
 
     if (this.speed > 92 && this.speed > prevSpeed) this.scareBirds()
 
+    // Evaluate road / branch / off-road surface under truck tires
+    const surf = this.surfaceAt(this.traveled, this.camX)
+    this.surface = surf.kind
+    this.surfaceLabel = surf.label
+
+    // Apply realistic terrain rolling resistance & off-road suspension feedback
+    const movingSpd = Math.abs(this.speed)
+    if (this.started && movingSpd > 2) {
+      if (this.surface === 'offroad') {
+        const drag = (12 + (this.rainAmt > 0.3 ? 6 : 0)) * dt
+        if (this.speed > 105) this.speed = Math.max(105, this.speed - drag * 2.2)
+        else if (!gas && this.speed > 0) this.speed = Math.max(0, this.speed - drag)
+        this.shake = Math.max(this.shake, clamp(movingSpd / 70, 0.16, 0.44))
+      } else if (this.surface === 'branch-dirt') {
+        if (this.speed > 135) this.speed = Math.max(135, this.speed - 16 * dt)
+        this.shake = Math.max(this.shake, clamp(movingSpd / 90, 0.1, 0.28))
+      } else if (this.surface === 'shoulder') {
+        this.shake = Math.max(this.shake, clamp(movingSpd / 110, 0.08, 0.18))
+      }
+    }
+
     const ms = this.speed / 3.6
     const lateral = this.npcState === 'approach' || this.npcState === 'stopped' ? 0 : 1
     const steerDir = this.speed < 0 ? -1 : 1
-    this.camX += this.steer * steerDir * dt * 7.5 * clamp(Math.abs(this.speed) / 45, 0, 1) * lateral
-    this.camX = clamp(this.camX, -6.4, 6.4)
-    if (Math.abs(this.camX) > 6.1 && this.speed > 5) this.shake = Math.max(this.shake, 0.15)
+    const gripFactor = this.surface === 'offroad' ? 0.88 : this.surface === 'branch-dirt' ? 0.94 : 1.0
+    this.camX += this.steer * steerDir * dt * 8.6 * gripFactor * clamp(movingSpd / 38, 0.12, 1) * lateral
+    // Full off-roading & sideways branch driving unlocked up to ±21.5m!
+    this.camX = clamp(this.camX, -21.5, 21.5)
+    if (Math.abs(this.camX) > 20.8 && movingSpd > 5) this.shake = Math.max(this.shake, 0.3)
     this.traveled += ms * dt
+
+    // Spawn dust clouds / mud splashes when driving off-road or on kaccha dirt branches
+    const isDusty =
+      this.started &&
+      movingSpd > 6 &&
+      (this.surface === 'offroad' || this.surface === 'branch-dirt' || this.surface === 'shoulder')
+    if (isDusty && this.dust.length < 48 && Math.random() < dt * clamp(movingSpd * 0.45, 8, 28)) {
+      const intensity = this.surface === 'offroad' ? 1 : this.surface === 'branch-dirt' ? 0.78 : 0.45
+      for (const side of [-1, 1]) {
+        const baseX = this.pov === 'chase' ? this.w * 0.5 + side * Math.min(110, this.w * 0.095) + this.steer * this.w * 0.06 : this.w * (side < 0 ? 0.18 : 0.82)
+        const baseY = this.pov === 'chase' ? this.h * 0.91 : this.h * 0.72
+        this.dust.push({
+          x: baseX + (Math.random() - 0.5) * 26,
+          y: baseY + (Math.random() - 0.5) * 10,
+          vx: side * (25 + Math.random() * 55) - this.steer * 45,
+          vy: -(24 + Math.random() * 48) * intensity,
+          r: (10 + Math.random() * 18) * intensity,
+          life: 0,
+          maxLife: 0.48 + Math.random() * 0.38,
+          mud: this.rainAmt > 0.3,
+        })
+      }
+    }
+    for (const p of this.dust) {
+      p.life += dt
+      p.x += p.vx * dt
+      p.y += p.vy * dt
+      p.r += 24 * dt
+    }
+    this.dust = this.dust.filter((p) => p.life < p.maxLife)
     const burnRate = (Math.abs(ms) * dt) / 1000 * (3.2 + this.rpm * 2.4)
     this.fuel = Math.max(2, this.fuel - burnRate)
 
@@ -1174,6 +1317,98 @@ export class DriveEngine {
     }
     ctx.fill()
 
+    // Render Sideways Highway Branches (Paved Service/Link Roads & Kaccha Dirt Trails) branching off left & right
+    const brFirst = Math.max(0, Math.floor((this.traveled - 120 - BRANCH_OFFSET) / BRANCH_SPACING))
+    const brLast = Math.ceil((this.traveled + FAR - BRANCH_OFFSET) / BRANCH_SPACING)
+    for (let k = brFirst; k <= brLast; k++) {
+      const b = this.branchMeta(k)
+      const bz0 = b.worldZ - this.traveled
+      if (bz0 + 115 < zNear || bz0 - 14 > FAR) continue
+
+      const stepZ = 5
+      for (let dz = -6; dz < 110; dz += stepZ) {
+        const zA = bz0 + dz
+        const zB = bz0 + dz + stepZ
+        if (zB < zNear || zA > FAR) continue
+        const c0 = Math.max(zA, zNear)
+        const c1 = Math.min(zB, FAR)
+        const dz0 = c0 - bz0
+        const dz1 = c1 - bz0
+
+        const xC0 = this.branchCenterX(b, dz0)
+        const xC1 = this.branchCenterX(b, dz1)
+        const hw = b.width * 0.5
+        const flare0 = dz0 < 16 ? (1 - clamp((dz0 + 6) / 22, 0, 1)) * 2.2 : 0
+        const flare1 = dz1 < 16 ? (1 - clamp((dz1 + 6) / 22, 0, 1)) * 2.2 : 0
+
+        const l0 = b.side < 0 ? xC0 - hw : Math.max(6.8, xC0 - hw - flare0)
+        const r0 = b.side > 0 ? xC0 + hw : Math.min(-6.8, xC0 + hw + flare0)
+        const l1 = b.side < 0 ? xC1 - hw : Math.max(6.8, xC1 - hw - flare1)
+        const r1 = b.side > 0 ? xC1 + hw : Math.min(-6.8, xC1 + hw + flare1)
+
+        // Draw trapezoid segment connecting (l0..r0 at c0) to (l1..r1 at c1)
+        const drawBranchQuad = (xa0: number, xb0: number, xa1: number, xb1: number) => {
+          const y0 = py(c0)
+          const y1 = py(c1)
+          ctx.beginPath()
+          ctx.moveTo(px(xa0, c0), y0)
+          ctx.lineTo(px(xb0, c0), y0)
+          ctx.lineTo(px(xb1, c1), y1)
+          ctx.lineTo(px(xa1, c1), y1)
+          ctx.closePath()
+          ctx.fill()
+        }
+
+        if (b.kind === 'paved') {
+          // Gravel verge along paved branch
+          ctx.fillStyle = css(mixc([155, 128, 92], grassCol, 0.25))
+          drawBranchQuad(l0 - 1.1, r0 + 1.1, l1 - 1.1, r1 + 1.1)
+          // Paved branch asphalt
+          ctx.fillStyle = css(mixc([68, 70, 78], [42, 46, 54], this.rainAmt))
+          drawBranchQuad(l0, r0, l1, r1)
+          // Crisp edge lines & dashed center lane on the sideways branch
+          ctx.fillStyle = 'rgba(248,250,252,0.85)'
+          drawBranchQuad(l0 + 0.12, l0 + 0.28, l1 + 0.12, l1 + 0.28)
+          drawBranchQuad(r0 - 0.28, r0 - 0.12, r1 - 0.28, r1 - 0.12)
+          if (Math.floor(dz / stepZ) % 2 === 0 && dz > 4) {
+            ctx.fillStyle = 'rgba(250,204,21,0.85)'
+            drawBranchQuad(xC0 - 0.1, xC0 + 0.1, xC1 - 0.1, xC1 + 0.1)
+          }
+        } else {
+          // Kaccha dirt/mud off-road branch trail with dark tire ruts
+          const dirtCol: RGB = this.rainAmt > 0.3 ? [94, 72, 52] : [168, 126, 84]
+          ctx.fillStyle = css(dirtCol, 0.92)
+          drawBranchQuad(l0, r0, l1, r1)
+          ctx.fillStyle = css(mixc(dirtCol, [60, 42, 26], 0.45), 0.72)
+          drawBranchQuad(xC0 - 1.35, xC0 - 0.7, xC1 - 1.35, xC1 - 0.7)
+          drawBranchQuad(xC0 + 0.7, xC0 + 1.35, xC1 + 0.7, xC1 + 1.35)
+        }
+      }
+
+      // Secondary perpendicular sideways spur shooting far out into the horizon fields at dz = 18..34
+      const sp0 = bz0 + 18
+      const sp1 = bz0 + 30
+      if (sp1 > zNear && sp0 < FAR) {
+        const sc0 = Math.max(sp0, zNear)
+        const sc1 = Math.min(sp1, FAR)
+        ctx.fillStyle =
+          b.kind === 'paved'
+            ? css(mixc([68, 70, 78], [42, 46, 54], this.rainAmt))
+            : css(this.rainAmt > 0.3 ? [94, 72, 52] : [168, 126, 84], 0.92)
+        ctx.beginPath()
+        if (b.side < 0) quad(-68, -12.5, sc0, sc1)
+        else quad(12.5, 68, sc0, sc1)
+        ctx.fill()
+        if (b.kind === 'paved') {
+          ctx.fillStyle = 'rgba(250,204,21,0.8)'
+          ctx.beginPath()
+          if (b.side < 0) quad(-68, -14, (sc0 + sc1) * 0.5 - 0.2, (sc0 + sc1) * 0.5 + 0.2)
+          else quad(14, 68, (sc0 + sc1) * 0.5 - 0.2, (sc0 + sc1) * 0.5 + 0.2)
+          ctx.fill()
+        }
+      }
+    }
+
     // Glossy wet-road sky reflection sheen during rain/monsoon
     if (this.rainAmt > 0.08) {
       const wetGrad = ctx.createLinearGradient(0, horizon, 0, H)
@@ -1218,6 +1453,7 @@ export class DriveEngine {
         const sc = focal / z0
         const by = py(z0)
         for (const bxWorld of [-8.1, 8.1]) {
+          if (this.isNearBranchMouth(z0 + this.traveled, bxWorld < 0 ? -1 : 1, 16)) continue
           const bx = px(bxWorld, z0)
           const bw = Math.max(1.5, 0.14 * sc)
           const bh = Math.max(4, 0.75 * sc)
@@ -1304,6 +1540,23 @@ export class DriveEngine {
       ctx.fill()
     }
 
+    // Cast 3D Overbridge Shadow Bands across the highway directly beneath every flyover
+    const brgFirst = Math.max(0, Math.floor((this.traveled - 18 - BRIDGE_OFFSET) / BRIDGE_SPACING))
+    const brgLast = Math.ceil((this.traveled + FAR - BRIDGE_OFFSET) / BRIDGE_SPACING)
+    if (night < 0.85) {
+      ctx.fillStyle = `rgba(10,14,26,${0.42 * (1 - night * 0.7)})`
+      ctx.beginPath()
+      for (let k = brgFirst; k <= brgLast; k++) {
+        const bz = k * BRIDGE_SPACING + BRIDGE_OFFSET - this.traveled
+        const s0 = bz - 3.5
+        const s1 = bz + 8.5
+        if (s1 > zNear && s0 < FAR) {
+          quad(-26, 26, Math.max(s0, zNear), Math.min(s1, FAR))
+        }
+      }
+      ctx.fill()
+    }
+
     // Nighttime Street-Light Pools directly on the asphalt + Reflective Highway Cat's-Eye Road Studs
     const poleSp = 38
     if (night > 0.12) {
@@ -1383,8 +1636,9 @@ export class DriveEngine {
         const hb = hash(k * 2.71 + side * 13.7)
         if (hb < 0.28) continue
         const worldZ = k * bldSpacing + hash(k * 5.13 + side * 3.1) * 12
-        // Keep left side clear near the interactive NPC stall and Petrol/Diesel Pump station
+        // Keep clear near NPC stall, Diesel Pump, Overbridge abutments & Sideways Branch Roads
         if (side === -1 && (Math.abs(worldZ - this.npcZ) < 38 || Math.abs(worldZ - this.pumpZ) < 42)) continue
+        if (this.isNearBridge(worldZ, 28) || this.isNearBranchMouth(worldZ, side, 22)) continue
         const z = worldZ - tr
         if (z < zNear || z > FAR) continue
 
@@ -1461,8 +1715,10 @@ export class DriveEngine {
         if (hs < 0.35) continue
         const z = k * treeSpacing + hash(k * 2.3 + side) * 8 - tr
         if (z < zNear || z > FAR) continue
-        // Avoid placing trees inside building/shop footprints
+        // Avoid placing trees inside building/shop footprints, overbridges, or side branch roads
+        const treeWorldZ = z + tr
         if (occupiedZ.some((o) => o.side === side && Math.abs(o.z - z) < 9.5)) continue
+        if (this.isNearBridge(treeWorldZ, 20) || this.isNearBranchMouth(treeWorldZ, side, 16)) continue
         const x = side * (12.5 + hash(k * 4.1 + side * 3) * 14)
         objs.push({ z, kind: hs > 0.9 ? 1 : 0, x, a: hash(k * 7.3 + side), b: 0 })
       }
@@ -1471,10 +1727,17 @@ export class DriveEngine {
       const worldZ = k * poleSp
       const z = worldZ - tr
       if (z <= zNear || z > FAR) continue
-      // Right-side highway street lamp
-      objs.push({ z, kind: 2, x: 8.35, a: 0, b: 1 })
-      // Left-side highway street lamp (skip directly in front of NPC stall or Diesel Pump canopy)
-      if (Math.abs(worldZ - this.npcZ) >= 18 && Math.abs(worldZ - this.pumpZ) >= 22) {
+      // Right-side highway street lamp (skip overbridge piers & branch mouths)
+      if (!this.isNearBridge(worldZ, 18) && !this.isNearBranchMouth(worldZ, 1, 14)) {
+        objs.push({ z, kind: 2, x: 8.35, a: 0, b: 1 })
+      }
+      // Left-side highway street lamp (skip NPC stall, Diesel Pump, overbridge piers & branch mouths)
+      if (
+        Math.abs(worldZ - this.npcZ) >= 18 &&
+        Math.abs(worldZ - this.pumpZ) >= 22 &&
+        !this.isNearBridge(worldZ, 18) &&
+        !this.isNearBranchMouth(worldZ, -1, 14)
+      ) {
         objs.push({ z, kind: 2, x: -8.35, a: 0, b: -1 })
       }
     }
@@ -1508,6 +1771,23 @@ export class DriveEngine {
       }
     }
 
+    // 3D Highway Overbridges (kind 14)
+    for (let k = brgFirst; k <= brgLast; k++) {
+      const bz = k * BRIDGE_SPACING + BRIDGE_OFFSET - tr
+      if (bz > zNear + 0.2 && bz < FAR) {
+        objs.push({ z: bz, kind: 14, x: 0, a: k, b: 0 })
+      }
+    }
+
+    // Sideways Branch Exit Directional Signboards (kind 15)
+    for (let k = brFirst; k <= brLast; k++) {
+      const b = this.branchMeta(k)
+      const sz = b.worldZ - 6 - tr
+      if (sz > zNear && sz < FAR) {
+        objs.push({ z: sz, kind: 15, x: b.side * 9.8, a: k, b: b.side })
+      }
+    }
+
     // Active pedestrians crossing the zebra crossings
     for (const c of this.crossers) {
       const cz = c.z - tr
@@ -1538,7 +1818,7 @@ export class DriveEngine {
       const s = focal / o.z
       const sx = cx + (o.x - camX) * s
       const sy = horizon + camH * s
-      if (sx < -s * 14 || sx > W + s * 14) continue
+      if (o.kind !== 14 && (sx < -s * 18 || sx > W + s * 18)) continue
       const fade = clamp(1 - (o.z - 320) / 240, 0, 1)
       if (fade <= 0) continue
       ctx.globalAlpha = fade
@@ -1589,6 +1869,12 @@ export class DriveEngine {
           break
         case 13:
           this.drawZebraSign(ctx, night, sx, sy, s, lights)
+          break
+        case 14:
+          this.drawOverbridge3D(ctx, o.a, s, night, sx, sy, lights)
+          break
+        case 15:
+          this.drawBranchSign(ctx, o.a, s)
           break
         case 10: {
           const v = this.vehicles[o.a]
@@ -1725,9 +2011,57 @@ export class DriveEngine {
       ctx.restore()
     }
 
+    // Off-road / Kaccha dirt dust clouds & monsoon mud splashes
+    if (this.dust.length > 0) {
+      ctx.save()
+      for (const p of this.dust) {
+        const u = clamp(p.life / p.maxLife, 0, 1)
+        const a = (1 - u) * (p.mud ? 0.55 : 0.42) * (1 - night * 0.45)
+        const col = p.mud ? `rgba(74,52,34,${a})` : `rgba(196,158,112,${a})`
+        const dg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r)
+        dg.addColorStop(0, col)
+        dg.addColorStop(1, 'rgba(160,120,80,0)')
+        ctx.fillStyle = dg
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.restore()
+    }
+
     // Draw 3rd-Person Chase Truck AFTER the road headlights & night wash so it has true 3D lighting & glowing tail lights
     if (this.pov === 'chase') {
       this.drawChaseTruck(ctx, night, sky.light)
+    }
+
+    // Subtle live Off-Road / Side Highway Branch indicator pill when off the main NH-19 asphalt
+    if (this.started && this.surface !== 'highway' && this.surfaceLabel) {
+      ctx.save()
+      ctx.font = `800 ${Math.max(10, Math.min(13, H * 0.017))}px ui-sans-serif, system-ui, sans-serif`
+      const text = this.surfaceLabel
+      const tw = ctx.measureText(text).width + 22
+      const bx = W / 2
+      const by = H * 0.145
+      const accent =
+        this.surface === 'branch-paved'
+          ? '#38bdf8'
+          : this.surface === 'branch-dirt'
+            ? '#f59e0b'
+            : this.surface === 'offroad'
+              ? '#fb923c'
+              : '#a1a1aa'
+      ctx.fillStyle = 'rgba(12,10,18,0.78)'
+      ctx.beginPath()
+      ctx.roundRect(bx - tw / 2, by - 12, tw, 24, 12)
+      ctx.fill()
+      ctx.strokeStyle = accent
+      ctx.lineWidth = 1.5
+      ctx.stroke()
+      ctx.fillStyle = accent
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(text, bx, by + 0.5)
+      ctx.restore()
     }
 
     ctx.font = `600 ${Math.max(11, Math.min(14, H * 0.018))}px ui-sans-serif, system-ui`
@@ -2263,6 +2597,225 @@ export class DriveEngine {
     } else {
       ctx.fillStyle = '#cbd5e1'
       ctx.fillRect(armX - 0.32, armY + 0.04, 0.64, 0.06)
+    }
+  }
+
+  private drawOverbridge3D(
+    ctx: CanvasRenderingContext2D,
+    k: number,
+    s: number,
+    night: number,
+    sx: number,
+    sy: number,
+    lights: Light[],
+  ) {
+    const span = 29
+    const deckBot = -6.7
+    const deckH = 1.45
+    const deckTop = deckBot - deckH
+    const railH = 0.85
+    const pierX = 10.6 // Clear of main highway (-7.2..7.2) & shoulders, leaving wide span underneath!
+    const depthShift = clamp(this.camX * 0.08, -1.2, 1.2)
+    const depthY = -0.45
+
+    // Sloped earthen highway embankments & concrete retaining wing walls at outer ends (±16..±29)
+    for (const side of [-1, 1]) {
+      const embG = ctx.createLinearGradient(0, deckBot, 0, 0)
+      embG.addColorStop(0, '#64748b')
+      embG.addColorStop(1, '#334155')
+      ctx.fillStyle = embG
+      ctx.beginPath()
+      ctx.moveTo(side * 16.5, deckBot)
+      ctx.lineTo(side * span, deckBot)
+      ctx.lineTo(side * span, 0.2)
+      ctx.lineTo(side * 18.2, 0.2)
+      ctx.closePath()
+      ctx.fill()
+    }
+
+    // Heavy Reinforced Concrete RCC Support Piers on Left & Right Outer Shoulders
+    for (const side of [-1, 1]) {
+      const px0 = side * pierX
+      // Pier drop shadow on ground
+      ctx.fillStyle = 'rgba(0,0,0,0.42)'
+      ctx.beginPath()
+      ctx.ellipse(px0, 0.05, 1.5, 0.35, 0, 0, Math.PI * 2)
+      ctx.fill()
+
+      // Concrete pier column with 3D cylindrical/fluted shading
+      const pg = ctx.createLinearGradient(px0 - 0.85, 0, px0 + 0.85, 0)
+      pg.addColorStop(0, '#cbd5e1')
+      pg.addColorStop(0.5, '#94a3b8')
+      pg.addColorStop(1, '#475569')
+      ctx.fillStyle = pg
+      ctx.fillRect(px0 - 0.8, deckBot + 0.55, 1.6, -(deckBot + 0.55))
+
+      // Flared hammerhead pier cap supporting the bridge girders
+      ctx.fillStyle = '#64748b'
+      ctx.beginPath()
+      ctx.moveTo(px0 - 1.75, deckBot)
+      ctx.lineTo(px0 + 1.75, deckBot)
+      ctx.lineTo(px0 + 0.95, deckBot + 0.72)
+      ctx.lineTo(px0 - 0.95, deckBot + 0.72)
+      ctx.closePath()
+      ctx.fill()
+
+      // Yellow & black reflective safety stripes around the pier base
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(px0 - 0.82, -1.8, 1.64, 1.35)
+      ctx.fillStyle = '#18181b'
+      ctx.fillRect(px0 - 0.82, -1.55, 1.64, 0.25)
+      ctx.fillRect(px0 - 0.82, -1.0, 1.64, 0.25)
+    }
+
+    // 3D Underside Box-Girder Soffit (visible perspective depth underneath the deck)
+    ctx.fillStyle = '#1e293b'
+    ctx.beginPath()
+    ctx.moveTo(-span, deckBot)
+    ctx.lineTo(span, deckBot)
+    ctx.lineTo(span + depthShift, deckBot + depthY)
+    ctx.lineTo(-span + depthShift, deckBot + depthY)
+    ctx.closePath()
+    ctx.fill()
+
+    // Under-Bridge LED Soffit Lights illuminating the highway underneath at night
+    for (const lx of [-5.2, 0, 5.2]) {
+      ctx.fillStyle = night > 0.15 ? '#fef9c3' : '#64748b'
+      ctx.fillRect(lx - 0.45, deckBot - 0.08, 0.9, 0.1)
+      if (night > 0.15 && s > 2.0) {
+        lights.push({ x: sx + lx * s, y: sy + deckBot * s, r: clamp(s * 1.15, 6, 36), c: '255,244,200', a: 0.55 })
+      }
+    }
+
+    // Animated Side-Profile Vehicles Crossing on Top of the Overbridge Deck!
+    const bridgeRoadY = deckTop - 0.04
+    for (let v = 0; v < 3; v++) {
+      const vDir = v % 2 === 0 ? 1 : -1
+      const vSpd = 6.5 + hash(k * 7.1 + v * 13.3) * 5.5
+      const rawX = ((this.frame * 0.016 * vSpd * vDir + hash(k * 3.9 + v * 19.7) * 56) % 56 + 56) % 56 - 28
+      const isTruck = v === 0
+      const vw = isTruck ? 4.4 : 2.6
+      const vh = isTruck ? 1.85 : 0.98
+      const col = isTruck ? '#ea580c' : v === 1 ? '#f8fafc' : '#38bdf8'
+
+      // Wheels
+      ctx.fillStyle = '#09090b'
+      ctx.beginPath()
+      ctx.arc(rawX - vw * 0.3, bridgeRoadY - 0.22, 0.25, 0, Math.PI * 2)
+      ctx.arc(rawX + vw * 0.3, bridgeRoadY - 0.22, 0.25, 0, Math.PI * 2)
+      ctx.fill()
+      // Side profile body
+      ctx.fillStyle = col
+      ctx.beginPath()
+      ctx.roundRect(rawX - vw * 0.5, bridgeRoadY - vh - 0.2, vw, vh, 0.14)
+      ctx.fill()
+      // Cabin window
+      ctx.fillStyle = '#1e293b'
+      ctx.fillRect(rawX + (vDir > 0 ? vw * 0.15 : -vw * 0.42), bridgeRoadY - vh - 0.04, vw * 0.26, vh * 0.45)
+      // Headlight & taillight glow at night
+      if (night > 0.2) {
+        const frontX = rawX + vDir * vw * 0.5
+        const rearX = rawX - vDir * vw * 0.5
+        ctx.fillStyle = '#fef08a'
+        ctx.beginPath()
+        ctx.arc(frontX, bridgeRoadY - 0.5, 0.16, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillStyle = '#ff2424'
+        ctx.beginPath()
+        ctx.arc(rearX, bridgeRoadY - 0.5, 0.13, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+
+    // Bridge Deck Front Concrete Girder Beam
+    const deckG = ctx.createLinearGradient(0, deckTop, 0, deckBot)
+    deckG.addColorStop(0, '#cbd5e1')
+    deckG.addColorStop(0.55, '#94a3b8')
+    deckG.addColorStop(1, '#475569')
+    ctx.fillStyle = deckG
+    ctx.fillRect(-span, deckTop, span * 2, deckH)
+    ctx.strokeStyle = '#334155'
+    ctx.lineWidth = 0.08
+    ctx.strokeRect(-span, deckTop, span * 2, deckH)
+
+    // Top Concrete Safety Parapet Wall & Metal Guardrails
+    ctx.fillStyle = '#e2e8f0'
+    ctx.fillRect(-span, deckTop - railH * 0.65, span * 2, railH * 0.65)
+    ctx.strokeStyle = '#64748b'
+    ctx.lineWidth = 0.07
+    ctx.beginPath()
+    ctx.moveTo(-span, deckTop - railH)
+    ctx.lineTo(span, deckTop - railH)
+    ctx.stroke()
+
+    // Street Lamp Poles along the top of the overbridge deck
+    for (const bx of [-12, -4, 4, 12]) {
+      ctx.fillStyle = '#94a3b8'
+      ctx.fillRect(bx - 0.08, deckTop - railH - 2.6, 0.16, 2.6)
+      ctx.fillStyle = night > 0.15 ? '#fef08a' : '#cbd5e1'
+      ctx.beginPath()
+      ctx.arc(bx, deckTop - railH - 2.65, 0.22, 0, Math.PI * 2)
+      ctx.fill()
+      if (night > 0.15 && s > 1.8) {
+        lights.push({ x: sx + bx * s, y: sy + (deckTop - railH - 2.65) * s, r: clamp(s * 0.8, 4, 24), c: '255,228,158', a: 0.6 })
+      }
+    }
+
+    // Center Yellow/Black Clearance Warning Band & NHAI Green Highway Gantry Signboard
+    ctx.fillStyle = '#facc15'
+    ctx.fillRect(-3.6, deckBot - 0.4, 7.2, 0.4)
+    ctx.fillStyle = '#18181b'
+    for (let x = -3.4; x < 3.4; x += 0.9) ctx.fillRect(x, deckBot - 0.4, 0.42, 0.4)
+
+    ctx.fillStyle = '#0f6a3c'
+    ctx.beginPath()
+    ctx.roundRect(-6.8, deckTop - 0.72, 13.6, 1.55, 0.14)
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 0.08
+    ctx.stroke()
+
+    if (s > 1.8) {
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      textM(ctx, BRIDGE_NAMES[Math.abs(k) % BRIDGE_NAMES.length], 0, deckTop - 0.16, 0.56, s)
+      ctx.fillStyle = '#fde047'
+      textM(ctx, 'MAX CLEARANCE 5.5M • NH-19', 0, deckTop + 0.42, 0.3, s)
+    }
+  }
+
+  private drawBranchSign(ctx: CanvasRenderingContext2D, k: number, s: number) {
+    const b = this.branchMeta(k)
+    const isPaved = b.kind === 'paved'
+    // Dual steel signposts
+    ctx.fillStyle = '#cbd5e1'
+    ctx.fillRect(-1.1, -3.5, 0.14, 3.5)
+    ctx.fillRect(0.96, -3.5, 0.14, 3.5)
+
+    // Board: NHAI green for paved link highway, warm earthen amber for kaccha off-road trail
+    ctx.fillStyle = isPaved ? '#0f6a3c' : '#92400e'
+    ctx.beginPath()
+    ctx.roundRect(-2.15, -3.75, 4.3, 1.45, 0.12)
+    ctx.fill()
+    ctx.strokeStyle = isPaved ? '#ffffff' : '#fde047'
+    ctx.lineWidth = 0.07
+    ctx.stroke()
+
+    // Yellow/Black directional chevron marker below board
+    ctx.fillStyle = '#facc15'
+    ctx.fillRect(-0.85, -2.15, 1.7, 0.48)
+    ctx.fillStyle = '#18181b'
+    const arrow = b.side < 0 ? '<<<' : '>>>'
+    if (s > 2.6) {
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillStyle = '#ffffff'
+      textM(ctx, `${b.side < 0 ? '←' : '→'} ${b.name}`, 0, -3.26, 0.34, s)
+      ctx.fillStyle = '#fde047'
+      textM(ctx, isPaved ? 'SIDE HIGHWAY • OPEN' : 'OFF-ROAD • KACCHA TRAIL', 0, -2.68, 0.24, s)
+      ctx.fillStyle = '#18181b'
+      textM(ctx, arrow, 0, -1.91, 0.28, s)
     }
   }
 
@@ -4540,11 +5093,12 @@ export class DriveEngine {
       ctx.fillStyle = css(grass)
       ctx.fillRect(0, hz, w, h - hz)
 
-      const vpx = side === 0 ? w * 0.6 : w * 0.4
+      const mirrorRoadShift = clamp(-this.camX * 0.032, -0.58, 0.58) * w
+      const vpx = (side === 0 ? w * 0.6 : w * 0.4) + mirrorRoadShift * 0.35
       ctx.fillStyle = '#3f3f48'
       ctx.beginPath()
-      ctx.moveTo(side === 0 ? -w * 0.35 : w * 0.08, h)
-      ctx.lineTo(side === 0 ? w * 0.92 : w * 1.35, h)
+      ctx.moveTo((side === 0 ? -w * 0.35 : w * 0.08) + mirrorRoadShift, h)
+      ctx.lineTo((side === 0 ? w * 0.92 : w * 1.35) + mirrorRoadShift, h)
       ctx.lineTo(vpx + w * 0.06, hz)
       ctx.lineTo(vpx - w * 0.06, hz)
       ctx.closePath()
