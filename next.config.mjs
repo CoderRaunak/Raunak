@@ -1,8 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  typescript: {
-    ignoreBuildErrors: true,
-  },
+  output: 'export',
+  basePath: '/Raunak',
+  assetPrefix: '/Raunak/',
   images: {
     unoptimized: true,
   },
