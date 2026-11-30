@@ -37,7 +37,7 @@ const SKY: { top: RGB; bot: RGB; light: number; hill: RGB }[] = [
   { top: [110, 185, 235], bot: [255, 212, 168], light: 0.92, hill: [96, 126, 146] },
   { top: [38, 128, 214], bot: [186, 224, 250], light: 1, hill: [98, 134, 152] },
   { top: [62, 40, 108], bot: [255, 130, 62], light: 0.7, hill: [96, 52, 82] },
-  { top: [5, 7, 26], bot: [24, 30, 72], light: 0.26, hill: [16, 18, 42] },
+  { top: [6, 11, 34], bot: [24, 38, 82], light: 0.34, hill: [18, 24, 54] },
 ]
 
 const GRASS: Record<Season, RGB> = {
@@ -81,7 +81,7 @@ type Bird = {
   kind: number
   flip: number
 }
-type Light = { x: number; y: number; r: number; c: string }
+type Light = { x: number; y: number; r: number; c: string; a?: number }
 type Obj = { z: number; kind: number; x: number; a: number; b: number }
 type Crosser = {
   k: number
@@ -941,15 +941,48 @@ export class DriveEngine {
     const focal = Math.min(Math.max(H * 0.85, W * 0.45), W * 1.1) * fovScale
     const skySteerShift = (cx - W / 2) * 0.85
 
-    if (night > 0.2) {
-      ctx.fillStyle = `rgba(255,255,255,${(night - 0.2) * (1 - this.rainAmt) * 0.9})`
-      for (const s of this.stars) {
-        const tw = 0.6 + 0.4 * Math.sin(this.frame * 0.05 + s.x * 40)
-        const starX = ((s.x * W + skySteerShift * 0.45) % W + W) % W
-        ctx.globalAlpha = tw
-        ctx.fillRect(starX, s.y * horizon * 0.95, s.r, s.r)
+    if (night > 0.15) {
+      // Subtle atmospheric midnight glow along the distant horizon
+      const hg = ctx.createLinearGradient(0, horizon - H * 0.14, 0, horizon + 2)
+      hg.addColorStop(0, 'rgba(30,58,110,0)')
+      hg.addColorStop(0.65, `rgba(42,68,122,${0.26 * night * (1 - this.rainAmt * 0.6)})`)
+      hg.addColorStop(1, `rgba(96,88,120,${0.22 * night * (1 - this.rainAmt * 0.6)})`)
+      ctx.fillStyle = hg
+      ctx.fillRect(0, horizon - H * 0.14, W, H * 0.14 + 2)
+
+      // Crisp multi-tinted twinkling starfield
+      const starVis = clamp((night - 0.15) * 1.15, 0, 1) * (1 - this.rainAmt * 0.9)
+      if (starVis > 0.02) {
+        for (let i = 0; i < this.stars.length; i++) {
+          const s = this.stars[i]
+          const tw = (0.45 + 0.55 * Math.sin(this.frame * 0.055 + s.x * 48 + i)) * starVis
+          const starX = ((s.x * W + skySteerShift * 0.45) % W + W) % W
+          const starY = s.y * horizon * 0.92
+          ctx.fillStyle =
+            i % 7 === 0
+              ? `rgba(186,230,253,${tw})`
+              : i % 11 === 0
+                ? `rgba(254,240,138,${tw})`
+                : `rgba(255,255,255,${tw})`
+          ctx.fillRect(starX, starY, s.r * 1.15, s.r * 1.15)
+        }
+        // Subtle periodic shooting star across the midnight sky
+        const meteorCycle = (this.frame % 620) / 620
+        if (meteorCycle < 0.055) {
+          const mp = meteorCycle / 0.055
+          const mx0 = W * (0.25 + mp * 0.24) + skySteerShift * 0.4
+          const my0 = horizon * (0.14 + mp * 0.22)
+          const mg = ctx.createLinearGradient(mx0, my0, mx0 - 52, my0 - 24)
+          mg.addColorStop(0, `rgba(255,255,255,${(1 - mp) * starVis * 0.9})`)
+          mg.addColorStop(1, 'rgba(255,255,255,0)')
+          ctx.strokeStyle = mg
+          ctx.lineWidth = 1.6
+          ctx.beginPath()
+          ctx.moveTo(mx0, my0)
+          ctx.lineTo(mx0 - 52, my0 - 24)
+          ctx.stroke()
+        }
       }
-      ctx.globalAlpha = 1
     }
 
     let sunScreenX = W * 0.5 + skySteerShift
@@ -1271,6 +1304,63 @@ export class DriveEngine {
       ctx.fill()
     }
 
+    // Nighttime Street-Light Pools directly on the asphalt + Reflective Highway Cat's-Eye Road Studs
+    const poleSp = 38
+    if (night > 0.12) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'screen'
+      const pStart = Math.floor(this.traveled / poleSp)
+      const pEnd = Math.ceil((this.traveled + 340) / poleSp)
+      for (let k = pStart; k <= pEnd; k++) {
+        const worldZ = k * poleSp
+        const z = worldZ - this.traveled
+        if (z < zNear + 0.4 || z > 320) continue
+        const sc = focal / z
+        const sy = py(z)
+        const distFade = clamp(1 - z / 320, 0, 1) * night
+        for (const side of [-1, 1]) {
+          if (side === -1 && (Math.abs(worldZ - this.npcZ) < 18 || Math.abs(worldZ - this.pumpZ) < 22)) continue
+          const lx = px(side * 4.4, z)
+          const rx = Math.max(8, sc * 4.4)
+          const ry = Math.max(3, sc * 1.15)
+          const pg = ctx.createRadialGradient(lx, sy, 0, lx, sy, rx)
+          pg.addColorStop(0, `rgba(255,222,145,${0.34 * distFade})`)
+          pg.addColorStop(0.5, `rgba(255,204,115,${0.16 * distFade})`)
+          pg.addColorStop(1, 'rgba(255,190,90,0)')
+          ctx.fillStyle = pg
+          ctx.save()
+          ctx.translate(lx, sy)
+          ctx.scale(1, ry / rx)
+          ctx.beginPath()
+          ctx.arc(0, 0, rx, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.restore()
+        }
+      }
+      ctx.restore()
+
+      // Reflective Highway Cat's-Eye Studs along center divider (amber) & outer lane lines (white/red)
+      const studSp = 12
+      const sStart = Math.floor(this.traveled / studSp)
+      const sEnd = Math.ceil((this.traveled + 240) / studSp)
+      for (let k = sStart; k <= sEnd; k++) {
+        const z = k * studSp - this.traveled
+        if (z < zNear + 0.5 || z > 240) continue
+        const sc = focal / z
+        const sy = py(z)
+        const a = clamp(1 - z / 240, 0, 1) * night
+        const r = clamp(sc * 0.085, 1.1, 3.2)
+        // Center amber cat's-eye
+        ctx.fillStyle = `rgba(251,191,36,${0.92 * a})`
+        ctx.fillRect(px(0, z) - r, sy - r * 0.5, r * 2, r)
+        // Left shoulder red reflector & right shoulder white reflector
+        ctx.fillStyle = `rgba(248,113,113,${0.82 * a})`
+        ctx.fillRect(px(-6.95, z) - r * 0.8, sy - r * 0.45, r * 1.6, r * 0.9)
+        ctx.fillStyle = `rgba(226,232,240,${0.78 * a})`
+        ctx.fillRect(px(6.95, z) - r * 0.8, sy - r * 0.45, r * 1.6, r * 0.9)
+      }
+    }
+
     type PedInfo = {
       seed: number
       role: 'walk' | 'shop' | 'chat'
@@ -1377,10 +1467,16 @@ export class DriveEngine {
         objs.push({ z, kind: hs > 0.9 ? 1 : 0, x, a: hash(k * 7.3 + side), b: 0 })
       }
     }
-    const poleSp = 45
     for (let k = Math.floor(tr / poleSp); k < (tr + FAR) / poleSp; k++) {
-      const z = k * poleSp - tr
-      if (z > zNear) objs.push({ z, kind: 2, x: 9.6, a: 0, b: 0 })
+      const worldZ = k * poleSp
+      const z = worldZ - tr
+      if (z <= zNear || z > FAR) continue
+      // Right-side highway street lamp
+      objs.push({ z, kind: 2, x: 8.35, a: 0, b: 1 })
+      // Left-side highway street lamp (skip directly in front of NPC stall or Diesel Pump canopy)
+      if (Math.abs(worldZ - this.npcZ) >= 18 && Math.abs(worldZ - this.pumpZ) >= 22) {
+        objs.push({ z, kind: 2, x: -8.35, a: 0, b: -1 })
+      }
     }
     for (let k = Math.floor(tr / 200); k < (tr + 260) / 200; k++) {
       const z = k * 200 + 80 - tr
@@ -1457,7 +1553,7 @@ export class DriveEngine {
           this.drawPalm(ctx, leaf)
           break
         case 2:
-          this.drawPole(ctx)
+          this.drawStreetLight(ctx, o.b || 1, night, sx, sy, s, lights)
           break
         case 3:
           this.drawMilestone(ctx, o.a, s)
@@ -1504,16 +1600,18 @@ export class DriveEngine {
             lights.push({
               x: sx + side * spread * s,
               y: sy + ly * s,
-              r: Math.max(3, s * (isFront ? 0.9 : 0.45)),
-              c: isFront ? '255,240,200' : '255,40,30',
+              r: clamp(s * (isFront ? 0.55 : 0.34), 3, isFront ? 22 : 14),
+              c: isFront ? '255,246,214' : '255,45,35',
+              a: isFront ? 0.65 : 0.55,
             })
           }
           if (v.blinkDir !== 0 && Math.sin(this.frame * 0.38 + v.seed) > 0) {
             lights.push({
               x: sx + v.blinkDir * (spread + 0.14) * s,
               y: sy + (ly - 0.08) * s,
-              r: Math.max(4, s * 0.72),
+              r: clamp(s * 0.42, 3, 16),
               c: '255,175,20',
+              a: 0.65,
             })
           }
           break
@@ -1539,9 +1637,14 @@ export class DriveEngine {
       for (const b of this.birds) this.drawBird(ctx, b)
     }
 
-    const dark = (1 - sky.light) * 0.78 + this.rainAmt * 0.12
+    // Balanced night grading: deeper midnight sky & hills, clearer street-lit highway visibility
+    const dark = (1 - sky.light) * 0.58 + this.rainAmt * 0.1
     if (dark > 0.01) {
-      ctx.fillStyle = `rgba(6,8,30,${dark})`
+      const ng = ctx.createLinearGradient(0, 0, 0, H)
+      ng.addColorStop(0, `rgba(4,8,26,${dark * 0.95})`)
+      ng.addColorStop(0.45, `rgba(6,12,34,${dark * 0.88})`)
+      ng.addColorStop(1, `rgba(8,14,32,${dark * 0.62})`)
+      ctx.fillStyle = ng
       ctx.fillRect(0, 0, W, H)
     }
     if (sky.phase === 'sunset' || (this.time % 1 > 0.42 && this.time % 1 < 0.75)) {
@@ -1550,51 +1653,74 @@ export class DriveEngine {
       ctx.fillRect(0, 0, W, H)
     }
 
-    // Realistic twin headlight beams projected onto the road (no harsh horizontal cutoff!)
-    if (night > 0.15) {
+    // Soft feathered truck headlights illuminating the asphalt (no sharp hard-edged triangles!)
+    if (night > 0.12) {
       ctx.save()
-      ctx.globalCompositeOperation = 'lighter'
-      const farZ = 65
-      const farY = py(farZ)
-      const nearZ = this.pov === 'chase' ? 11.5 : zNear + 0.5
-      const nearY = this.pov === 'chase' ? py(nearZ) : this.hoodEdge(cx) + 18
+      ctx.globalCompositeOperation = 'screen'
 
-      for (const side of [-1, 1]) {
-        const startX = this.pov === 'chase' ? px(camX + side * 0.95, nearZ) : cx + side * W * (this.pov === 'hood' ? 0.24 : 0.28)
-        const endX = px(camX + side * 2.6, farZ)
-        const spreadNear = this.pov === 'chase' ? W * 0.035 : W * 0.14
-        const spreadFar = W * 0.14
+      const beamSteps =
+        this.pov === 'chase'
+          ? [
+              { z: 13.5, rx: 3.1, ry: 0.75, a: 0.32 },
+              { z: 22, rx: 4.6, ry: 1.15, a: 0.26 },
+              { z: 38, rx: 6.4, ry: 1.65, a: 0.18 },
+              { z: 62, rx: 8.5, ry: 2.1, a: 0.11 },
+            ]
+          : [
+              { z: 8, rx: 4.0, ry: 0.95, a: 0.34 },
+              { z: 16, rx: 5.2, ry: 1.25, a: 0.28 },
+              { z: 30, rx: 6.8, ry: 1.6, a: 0.2 },
+              { z: 54, rx: 8.8, ry: 2.0, a: 0.12 },
+            ]
 
-        const beam = ctx.createLinearGradient(startX, nearY, endX, farY)
-        beam.addColorStop(0, `rgba(255,244,205,${(this.pov === 'chase' ? 0.42 : 0.34) * night})`)
-        beam.addColorStop(0.45, `rgba(255,236,180,${0.2 * night})`)
-        beam.addColorStop(1, 'rgba(255,232,165,0)')
-        ctx.fillStyle = beam
+      for (const st of beamSteps) {
+        const sc = focal / st.z
+        const by = py(st.z)
+        const bx = px(camX + this.steer * 0.9, st.z)
+        const radX = Math.max(24, st.rx * sc)
+        const radY = Math.max(10, st.ry * sc)
+        const bg = ctx.createRadialGradient(bx, by, 0, bx, by, radX)
+        bg.addColorStop(0, `rgba(255,246,214,${st.a * night})`)
+        bg.addColorStop(0.45, `rgba(255,236,184,${st.a * 0.52 * night})`)
+        bg.addColorStop(1, 'rgba(255,228,160,0)')
+        ctx.fillStyle = bg
+        ctx.save()
+        ctx.translate(bx, by)
+        ctx.scale(1, radY / radX)
         ctx.beginPath()
-        ctx.moveTo(startX - spreadNear, nearY)
-        ctx.lineTo(startX + spreadNear, nearY)
-        ctx.lineTo(endX + spreadFar, farY)
-        ctx.lineTo(endX - spreadFar, farY)
-        ctx.closePath()
+        ctx.arc(0, 0, radX, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+      }
+
+      // Subtle twin headlamp source cores right in front of the truck nose
+      const noseZ = this.pov === 'chase' ? 11.2 : zNear + 0.8
+      const noseY = this.pov === 'chase' ? py(noseZ) : this.hoodEdge(cx) + 12
+      for (const side of [-1, 1]) {
+        const sxBeam = this.pov === 'chase' ? px(camX + side * 0.95, noseZ) : cx + side * W * 0.26
+        const sr = this.pov === 'chase' ? W * 0.055 : W * 0.14
+        const sg = ctx.createRadialGradient(sxBeam, noseY, 0, sxBeam, noseY, sr)
+        sg.addColorStop(0, `rgba(255,250,225,${0.26 * night})`)
+        sg.addColorStop(0.5, `rgba(255,238,185,${0.1 * night})`)
+        sg.addColorStop(1, 'rgba(255,230,165,0)')
+        ctx.fillStyle = sg
+        ctx.beginPath()
+        ctx.arc(sxBeam, noseY, sr, 0, Math.PI * 2)
         ctx.fill()
       }
 
-      // Soft central road illumination pool
-      const poolY = this.pov === 'chase' ? py(16) : nearY - H * 0.08
-      const poolR = W * 0.34
-      const pool = ctx.createRadialGradient(cx, poolY, 0, cx, poolY, poolR)
-      pool.addColorStop(0, `rgba(255,238,188,${0.18 * night})`)
-      pool.addColorStop(1, 'rgba(255,238,188,0)')
-      ctx.fillStyle = pool
-      ctx.fillRect(cx - poolR, poolY - poolR, poolR * 2, poolR * 2)
-
+      // Crisp 3-stop optical bloom for street lamps, car headlights, shop signs & windows (zero whiteout blobs!)
       for (const l of lights) {
-        const r = l.r * (2.5 + night * 2)
+        const r = clamp(l.r * (1.7 + night * 0.75), 4, 68)
+        const alpha = (l.a ?? 0.55) * night
         const rg = ctx.createRadialGradient(l.x, l.y, 0, l.x, l.y, r)
-        rg.addColorStop(0, `rgba(${l.c},${0.85 * night})`)
+        rg.addColorStop(0, `rgba(${l.c},${Math.min(0.95, alpha * 1.25)})`)
+        rg.addColorStop(0.26, `rgba(${l.c},${alpha * 0.42})`)
         rg.addColorStop(1, `rgba(${l.c},0)`)
         ctx.fillStyle = rg
-        ctx.fillRect(l.x - r, l.y - r, r * 2, r * 2)
+        ctx.beginPath()
+        ctx.arc(l.x, l.y, r, 0, Math.PI * 2)
+        ctx.fill()
       }
       ctx.restore()
     }
@@ -2051,10 +2177,93 @@ export class DriveEngine {
     }
   }
 
-  private drawPole(ctx: CanvasRenderingContext2D) {
-    ctx.fillStyle = '#6d6d72'
-    ctx.fillRect(-0.12, -9, 0.24, 9)
-    ctx.fillRect(-1.4, -8.6, 2.8, 0.15)
+  private drawStreetLight(
+    ctx: CanvasRenderingContext2D,
+    side: number,
+    night: number,
+    sx: number,
+    sy: number,
+    s: number,
+    lights: Light[],
+  ) {
+    const dir = -side // Arm curves inward toward the highway lanes
+    const h = 9.2
+    const armX = dir * 2.75
+    const armY = -h - 0.15
+
+    // Concrete foundation pedestal + yellow/black highway safety stripes
+    ctx.fillStyle = '#475569'
+    ctx.fillRect(-0.26, -0.55, 0.52, 0.55)
+    ctx.fillStyle = '#facc15'
+    ctx.fillRect(-0.18, -1.6, 0.36, 1.05)
+    ctx.fillStyle = '#18181b'
+    ctx.fillRect(-0.18, -1.35, 0.36, 0.24)
+    ctx.fillRect(-0.18, -0.88, 0.36, 0.24)
+
+    // Tapered metallic galvanized steel pole
+    const pg = ctx.createLinearGradient(-0.14, 0, 0.14, 0)
+    pg.addColorStop(0, '#cbd5e1')
+    pg.addColorStop(0.55, '#64748b')
+    pg.addColorStop(1, '#334155')
+    ctx.fillStyle = pg
+    ctx.beginPath()
+    ctx.moveTo(-0.16, -1.55)
+    ctx.lineTo(-0.08, -h)
+    ctx.lineTo(0.08, -h)
+    ctx.lineTo(0.16, -1.55)
+    ctx.closePath()
+    ctx.fill()
+
+    // Curved cantilever lamp arm reaching over the highway
+    ctx.strokeStyle = '#94a3b8'
+    ctx.lineWidth = 0.13
+    ctx.lineCap = 'round'
+    ctx.beginPath()
+    ctx.moveTo(0, -h + 0.3)
+    ctx.quadraticCurveTo(dir * 0.45, -h - 0.48, armX, armY)
+    ctx.stroke()
+
+    // Modern LED Street Light Fixture Housing
+    ctx.fillStyle = '#1e293b'
+    ctx.beginPath()
+    ctx.roundRect(armX - 0.46, armY - 0.14, 0.92, 0.22, 0.06)
+    ctx.fill()
+
+    // Glowing LED Lamp Panel + Soft Volumetric Downward Cone at Dusk/Night
+    if (night > 0.12) {
+      // Soft atmospheric light cone descending toward asphalt
+      const coneG = ctx.createLinearGradient(armX, armY + 0.08, armX + dir * 0.4, -0.3)
+      coneG.addColorStop(0, `rgba(255,232,165,${0.26 * night})`)
+      coneG.addColorStop(0.45, `rgba(255,216,130,${0.1 * night})`)
+      coneG.addColorStop(1, 'rgba(255,200,100,0)')
+      ctx.fillStyle = coneG
+      ctx.beginPath()
+      ctx.moveTo(armX - 0.35, armY + 0.08)
+      ctx.lineTo(armX + 0.35, armY + 0.08)
+      ctx.lineTo(armX + dir * 0.4 + 3.4, 0)
+      ctx.lineTo(armX + dir * 0.4 - 2.6, 0)
+      ctx.closePath()
+      ctx.fill()
+
+      // Bright glowing LED lamp lens
+      ctx.fillStyle = '#fffbeb'
+      ctx.beginPath()
+      ctx.ellipse(armX, armY + 0.09, 0.36, 0.09, 0, 0, Math.PI * 2)
+      ctx.fill()
+
+      if (s > 1.8) {
+        lights.push({
+          x: sx + armX * s,
+          y: sy + (armY + 0.1) * s,
+          r: clamp(s * 0.95, 5, 34),
+          c: '255,228,158',
+          a: 0.72,
+        })
+      }
+    } else {
+      ctx.fillStyle = '#cbd5e1'
+      ctx.fillRect(armX - 0.32, armY + 0.04, 0.64, 0.06)
+    }
   }
 
   private drawZebraSign(
@@ -2833,7 +3042,7 @@ export class DriveEngine {
       ctx.fillStyle = '#ffffff'
       ctx.fillRect(lx - 0.55, -h + 0.01, 1.1, 0.08)
       if (night > 0.18 && s > 2.2) {
-        lights.push({ x: sx + lx * s, y: sy - (h - 0.4) * s, r: Math.max(10, s * 2.4), c: '255,250,225' })
+        lights.push({ x: sx + lx * s, y: sy - (h - 0.4) * s, r: clamp(s * 1.15, 6, 36), c: '255,248,220', a: 0.38 })
       }
     }
 
@@ -3117,7 +3326,7 @@ export class DriveEngine {
         }
 
         if (lit && s > 2.5) {
-          lights.push({ x: sx + (wx + 0.44) * s, y: sy + (wy + 0.6) * s, r: Math.max(4, s * 0.95), c: '254,230,138' })
+          lights.push({ x: sx + (wx + 0.44) * s, y: sy + (wy + 0.6) * s, r: clamp(s * 0.55, 3, 20), c: '254,225,135', a: 0.32 })
         }
       }
     }
@@ -3472,7 +3681,7 @@ export class DriveEngine {
     }
 
     if (night > 0.2 && s > 2.5) {
-      lights.push({ x: sx, y: sy - 2.2 * s, r: Math.max(7, s * 1.8), c: '255,244,185' })
+      lights.push({ x: sx, y: sy - 2.4 * s, r: clamp(s * 0.95, 5, 34), c: '255,235,170', a: 0.32 })
     }
     void side
   }
