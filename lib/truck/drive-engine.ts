@@ -759,18 +759,26 @@ export class DriveEngine {
       ctx.fill()
     }
 
-    const cloudCol = mixc(mixc([255, 255, 255], [60, 62, 80], night), [130, 134, 146], this.rainAmt)
-    const clouds = 5 + Math.round(this.rainAmt * 5)
+    // Volumetric 3D-shaded multi-puff clouds with sunlit top rim & shaded underside
+    const cloudTop = mixc(mixc([255, 252, 246], [78, 84, 110], night), [158, 164, 176], this.rainAmt)
+    const cloudBot = mixc(mixc([195, 212, 232], [32, 36, 56], night), [88, 94, 108], this.rainAmt)
+    const clouds = 7 + Math.round(this.rainAmt * 5)
     for (let i = 0; i < clouds; i++) {
-      const speed = 6 + hash(i) * 8
-      const x = ((hash(i * 3.3) * W * 1.6 - (this.traveled * 0.02 + this.frame * 0.02) * speed * 0.2) % (W * 1.6) + W * 1.6) % (W * 1.6) - W * 0.3
-      const y = horizon * (0.15 + hash(i * 5.1) * 0.5)
-      const s = (0.6 + hash(i * 2.2)) * H * 0.05
-      ctx.fillStyle = css(cloudCol, 0.55 + this.rainAmt * 0.3)
+      const speed = 5 + hash(i) * 8
+      const x = ((hash(i * 3.3) * W * 1.6 - (this.traveled * 0.018 + this.frame * 0.022) * speed * 0.2) % (W * 1.6) + W * 1.6) % (W * 1.6) - W * 0.3
+      const y = horizon * (0.12 + hash(i * 5.1) * 0.52)
+      const s = (0.65 + hash(i * 2.2)) * H * 0.052
+      const alpha = 0.68 + this.rainAmt * 0.26
+      const cg = ctx.createLinearGradient(x, y - s * 0.9, x, y + s * 0.75)
+      cg.addColorStop(0, css(cloudTop, alpha))
+      cg.addColorStop(1, css(cloudBot, alpha * 0.92))
+      ctx.fillStyle = cg
       ctx.beginPath()
-      ctx.ellipse(x, y, s * 2.2, s * 0.7, 0, 0, Math.PI * 2)
-      ctx.ellipse(x - s * 1.1, y + s * 0.15, s * 1.3, s * 0.6, 0, 0, Math.PI * 2)
-      ctx.ellipse(x + s * 1.2, y + s * 0.1, s * 1.4, s * 0.65, 0, 0, Math.PI * 2)
+      ctx.ellipse(x, y, s * 2.35, s * 0.72, 0, 0, Math.PI * 2)
+      ctx.ellipse(x - s * 1.15, y + s * 0.14, s * 1.4, s * 0.62, 0, 0, Math.PI * 2)
+      ctx.ellipse(x + s * 1.25, y + s * 0.12, s * 1.5, s * 0.64, 0, 0, Math.PI * 2)
+      ctx.ellipse(x - s * 0.25, y - s * 0.34, s * 1.25, s * 0.66, 0, 0, Math.PI * 2)
+      ctx.ellipse(x + s * 0.55, y - s * 0.22, s * 1.05, s * 0.54, 0, 0, Math.PI * 2)
       ctx.fill()
     }
 
@@ -796,14 +804,40 @@ export class DriveEngine {
       ctx.fill()
     }
 
+    // Subtle distant Indian village skyline (water tower & temple silhouettes) on horizon
+    ctx.fillStyle = css(mixc(hillNear, skyBot, 0.35 + this.fogAmt * 0.45), 0.7)
+    const skyOff = ((camX * 6 + this.steer * 40) % W + W) % W
+    for (let i = 0; i < 3; i++) {
+      const bx = ((i * W * 0.38 - skyOff * 0.25) % W + W) % W
+      if (i === 0) {
+        // Water tower
+        ctx.fillRect(bx - 3, horizon - 22, 6, 22)
+        ctx.fillRect(bx - 10, horizon - 28, 20, 8)
+      } else if (i === 1) {
+        // Distant temple shikhara
+        ctx.beginPath()
+        ctx.moveTo(bx - 8, horizon)
+        ctx.lineTo(bx - 4, horizon - 18)
+        ctx.lineTo(bx, horizon - 24)
+        ctx.lineTo(bx + 4, horizon - 18)
+        ctx.lineTo(bx + 8, horizon)
+        ctx.fill()
+      } else {
+        // Distant village cluster
+        ctx.fillRect(bx - 14, horizon - 9, 12, 9)
+        ctx.fillRect(bx + 2, horizon - 13, 14, 13)
+      }
+    }
+
     const grass = GRASS[this.season]
     const grassBlend = mixc(GRASS.summer, GRASS.monsoon, this.rainAmt)
     const grassCol = mixc(grassBlend, GRASS.winter, this.fogAmt)
     void grass
     const gg = ctx.createLinearGradient(0, horizon, 0, H)
-    gg.addColorStop(0, css(mixc(grassCol, skyBot, 0.45)))
-    gg.addColorStop(0.25, css(grassCol))
-    gg.addColorStop(1, css(mixc(grassCol, [40, 50, 20], 0.3)))
+    gg.addColorStop(0, css(mixc(grassCol, skyBot, 0.55)))
+    gg.addColorStop(0.22, css(grassCol))
+    gg.addColorStop(0.65, css(mixc(grassCol, [38, 62, 24], 0.28)))
+    gg.addColorStop(1, css(mixc(grassCol, [20, 32, 14], 0.45)))
     ctx.fillStyle = gg
     ctx.fillRect(0, horizon, W, H - horizon)
 
@@ -821,34 +855,90 @@ export class DriveEngine {
       ctx.closePath()
     }
 
-    ctx.fillStyle = css(mixc([170, 140, 100], grassCol, 0.3))
+    // Gravel highway shoulders with warm earthen tone
+    const shoulderCol = mixc([164, 134, 96], [96, 86, 72], this.rainAmt * 0.6)
+    ctx.fillStyle = css(mixc(shoulderCol, grassCol, 0.22))
     ctx.beginPath()
-    quad(-8.6, 8.6, zNear, FAR)
+    quad(-9.0, 9.0, zNear, FAR)
     ctx.fill()
-    const asphalt: RGB = mixc([74, 74, 82], [52, 54, 62], this.rainAmt)
-    ctx.fillStyle = css(asphalt)
+
+    // Gradient asphalt with realistic depth darkening
+    const asphaltNear: RGB = mixc([62, 64, 72], [38, 42, 50], this.rainAmt)
+    const asphaltFar: RGB = mixc([102, 106, 118], [76, 82, 94], this.rainAmt)
+    const roadGrad = ctx.createLinearGradient(0, horizon, 0, H)
+    roadGrad.addColorStop(0, css(mixc(asphaltFar, skyBot, 0.35)))
+    roadGrad.addColorStop(0.35, css(asphaltNear))
+    roadGrad.addColorStop(1, css(mixc(asphaltNear, [24, 26, 32], 0.35)))
+    ctx.fillStyle = roadGrad
     ctx.beginPath()
     quad(-7.2, 7.2, zNear, FAR)
+    ctx.fill()
+
+    // Subtle dark tire-wear tracks in all 4 lanes
+    ctx.fillStyle = `rgba(0,0,0,${0.14 + this.rainAmt * 0.1})`
+    ctx.beginPath()
+    for (const lx of [-5.25, -1.75, 1.75, 5.25]) {
+      quad(lx - 0.78, lx - 0.38, zNear, 220)
+      quad(lx + 0.38, lx + 0.78, zNear, 220)
+    }
+    ctx.fill()
+
+    // Glossy wet-road sky reflection sheen during rain/monsoon
+    if (this.rainAmt > 0.08) {
+      const wetGrad = ctx.createLinearGradient(0, horizon, 0, H)
+      wetGrad.addColorStop(0, css(skyBot, 0.28 * this.rainAmt))
+      wetGrad.addColorStop(0.5, css(skyTop, 0.14 * this.rainAmt))
+      wetGrad.addColorStop(1, 'rgba(255,255,255,0.03)')
+      ctx.fillStyle = wetGrad
+      ctx.beginPath()
+      quad(-7.0, 7.0, zNear, 320)
+      ctx.fill()
+    }
+
+    // Crisp yellow highway edge lines
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.75)'
+    ctx.beginPath()
+    quad(-7.05, -6.88, zNear, 260)
+    quad(6.88, 7.05, zNear, 260)
     ctx.fill()
 
     const seg = 6
     const first = Math.floor(this.traveled / seg)
     const count = Math.ceil(FAR / seg)
-    ctx.fillStyle = css(mixc(grassCol, [255, 255, 255], 0.08))
-    ctx.beginPath()
+    // Lush crop & mustard field strips in perspective
     for (let k = count; k >= 0; k--) {
       const idx = first + k
-      if (idx % 2) continue
       let z0 = idx * seg - this.traveled
       const z1 = z0 + seg
-      if (z1 < zNear || z0 > 200) continue
+      if (z1 < zNear || z0 > 240) continue
       z0 = Math.max(z0, zNear)
-      quad(-60, -8.6, z0, z1)
-      quad(8.6, 60, z0, z1)
+      if (idx % 2 === 0) {
+        const isMustard = Math.abs(idx) % 6 === 0 && this.season !== 'monsoon'
+        ctx.fillStyle = isMustard
+          ? 'rgba(234, 179, 8, 0.26)'
+          : css(mixc(grassCol, [255, 255, 230], 0.11), 0.7)
+        ctx.beginPath()
+        quad(-65, -9.0, z0, z1)
+        quad(9.0, 65, z0, z1)
+        ctx.fill()
+      }
+      // Red/white metallic highway reflector bollards along both shoulders
+      if (idx % 3 === 0 && z0 < 170) {
+        const sc = focal / z0
+        const by = py(z0)
+        for (const bxWorld of [-8.1, 8.1]) {
+          const bx = px(bxWorld, z0)
+          const bw = Math.max(1.5, 0.14 * sc)
+          const bh = Math.max(4, 0.75 * sc)
+          ctx.fillStyle = '#e5e7eb'
+          ctx.fillRect(bx - bw / 2, by - bh, bw, bh)
+          ctx.fillStyle = night > 0.25 ? '#ff3b30' : '#dc2626'
+          ctx.fillRect(bx - bw / 2, by - bh * 0.85, bw, bh * 0.28)
+        }
+      }
     }
-    ctx.fill()
 
-    ctx.fillStyle = 'rgba(0,0,0,0.06)'
+    ctx.fillStyle = 'rgba(0,0,0,0.08)'
     ctx.beginPath()
     for (let k = count; k >= 0; k--) {
       const idx = first + k
@@ -1078,25 +1168,34 @@ export class DriveEngine {
         ctx.fillStyle = 'rgba(255,255,255,0.55)'
         ctx.fillRect(d.x - d.r * 0.35, d.y - d.r * 0.45, Math.max(1, d.r * 0.4), Math.max(1, d.r * 0.4))
       }
-      const L = this.wiperLen()
-      for (const [pxv, pyv] of this.wiperPivots()) {
-        const tx = pxv + Math.cos(this.wiper) * L
-        const ty = pyv - Math.sin(this.wiper) * L
-        ctx.strokeStyle = '#121214'
-        ctx.lineCap = 'round'
-        ctx.lineWidth = 5
-        ctx.beginPath()
-        ctx.moveTo(pxv, pyv)
-        ctx.lineTo(tx, ty)
-        ctx.stroke()
-        ctx.lineWidth = 3
-        ctx.strokeStyle = '#000'
-        ctx.beginPath()
-        ctx.moveTo(pxv + Math.cos(this.wiper) * L * 0.25, pyv - Math.sin(this.wiper) * L * 0.25)
-        ctx.lineTo(tx, ty)
-        ctx.stroke()
+      if (this.pov === 'cabin' && this.rainAmt > 0.18) {
+        const L = this.wiperLen()
+        for (const [pxv, pyv] of this.wiperPivots()) {
+          const tx = pxv + Math.cos(this.wiper) * L
+          const ty = pyv - Math.sin(this.wiper) * L
+          ctx.strokeStyle = '#18181b'
+          ctx.lineCap = 'round'
+          ctx.lineWidth = 5
+          ctx.beginPath()
+          ctx.moveTo(pxv, pyv)
+          ctx.lineTo(tx, ty)
+          ctx.stroke()
+          ctx.strokeStyle = 'rgba(255,255,255,0.22)'
+          ctx.lineWidth = 1.2
+          ctx.beginPath()
+          ctx.moveTo(pxv, pyv)
+          ctx.lineTo(tx, ty)
+          ctx.stroke()
+        }
       }
     }
+
+    // Filmic atmospheric horizon glow & subtle edge vignette
+    const vig = ctx.createRadialGradient(W * 0.5, H * 0.45, Math.min(W, H) * 0.28, W * 0.5, H * 0.5, Math.max(W, H) * 0.75)
+    vig.addColorStop(0, 'rgba(0,0,0,0)')
+    vig.addColorStop(1, `rgba(8,6,14,${0.26 + night * 0.22})`)
+    ctx.fillStyle = vig
+    ctx.fillRect(0, 0, W, H)
   }
 
   private drawHood(ctx: CanvasRenderingContext2D, night: number) {
@@ -1110,10 +1209,19 @@ export class DriveEngine {
     ctx.closePath()
     const top = this.hoodEdge(W / 2)
     const hg = ctx.createLinearGradient(0, top, 0, H * LAYOUT.dash)
-    hg.addColorStop(0, '#e2342f')
-    hg.addColorStop(0.35, '#b3122e')
-    hg.addColorStop(1, '#5e0816')
+    hg.addColorStop(0, '#ef4444')
+    hg.addColorStop(0.22, '#c8102e')
+    hg.addColorStop(0.65, '#8a0a1e')
+    hg.addColorStop(1, '#45040f')
     ctx.fillStyle = hg
+    ctx.fill()
+    // Glossy metallic sky reflection highlight across hood
+    const sheen = ctx.createLinearGradient(W * 0.2, top, W * 0.8, top + H * 0.08)
+    sheen.addColorStop(0, 'rgba(255,255,255,0)')
+    sheen.addColorStop(0.45, `rgba(255,255,255,${0.22 - night * 0.14})`)
+    sheen.addColorStop(0.55, `rgba(255,240,200,${0.12 - night * 0.08})`)
+    sheen.addColorStop(1, 'rgba(255,255,255,0)')
+    ctx.fillStyle = sheen
     ctx.fill()
     ctx.lineWidth = 3
     ctx.strokeStyle = '#ffc93c'
@@ -1224,37 +1332,87 @@ export class DriveEngine {
   }
 
   private drawTree(ctx: CanvasRenderingContext2D, leaf: RGB, seed: number) {
-    const hgt = 0.8 + seed * 0.6
-    ctx.fillStyle = '#5a3a22'
-    ctx.fillRect(-0.25, -2.6 * hgt, 0.5, 2.6 * hgt)
-    const c1 = css(leaf)
-    const c2 = css(mixc(leaf, [255, 255, 200], 0.15))
-    ctx.fillStyle = c1
+    const hgt = 0.85 + seed * 0.65
+    const sway = Math.sin(this.frame * 0.035 + seed * 12) * (0.1 + this.rainAmt * 0.22)
+    // Grounded drop shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.3)'
     ctx.beginPath()
-    ctx.arc(0, -4 * hgt, 2.3 * hgt, 0, Math.PI * 2)
-    ctx.arc(-1.4 * hgt, -3.2 * hgt, 1.6 * hgt, 0, Math.PI * 2)
-    ctx.arc(1.5 * hgt, -3.4 * hgt, 1.7 * hgt, 0, Math.PI * 2)
+    ctx.ellipse(0.4, -0.05, 2.2 * hgt, 0.35 * hgt, 0, 0, Math.PI * 2)
     ctx.fill()
-    ctx.fillStyle = c2
+    // 3D-shaded tapered trunk
+    const tg = ctx.createLinearGradient(-0.32, 0, 0.32, 0)
+    tg.addColorStop(0, '#784e2e')
+    tg.addColorStop(0.55, '#54331b')
+    tg.addColorStop(1, '#331d0e')
+    ctx.fillStyle = tg
     ctx.beginPath()
-    ctx.arc(-0.6 * hgt, -4.6 * hgt, 1.1 * hgt, 0, Math.PI * 2)
+    ctx.moveTo(-0.34, 0)
+    ctx.lineTo(-0.2 + sway * 0.3, -2.9 * hgt)
+    ctx.lineTo(0.22 + sway * 0.3, -2.9 * hgt)
+    ctx.lineTo(0.34, 0)
+    ctx.closePath()
+    ctx.fill()
+    // Deep canopy underside shadow
+    ctx.fillStyle = css(mixc(leaf, [12, 24, 10], 0.45))
+    ctx.beginPath()
+    ctx.arc(0.15 + sway, -3.7 * hgt, 2.25 * hgt, 0, Math.PI * 2)
+    ctx.arc(-1.3 + sway, -3.0 * hgt, 1.55 * hgt, 0, Math.PI * 2)
+    ctx.arc(1.5 + sway, -3.1 * hgt, 1.65 * hgt, 0, Math.PI * 2)
+    ctx.fill()
+    // Midtone foliage clusters
+    ctx.fillStyle = css(leaf)
+    ctx.beginPath()
+    ctx.arc(sway, -4.15 * hgt, 2.2 * hgt, 0, Math.PI * 2)
+    ctx.arc(-1.45 * hgt + sway, -3.35 * hgt, 1.55 * hgt, 0, Math.PI * 2)
+    ctx.arc(1.35 * hgt + sway, -3.5 * hgt, 1.6 * hgt, 0, Math.PI * 2)
+    ctx.fill()
+    // Sunlit top-left highlights
+    ctx.fillStyle = css(mixc(leaf, [255, 250, 175], 0.28))
+    ctx.beginPath()
+    ctx.arc(-0.7 * hgt + sway, -4.85 * hgt, 1.2 * hgt, 0, Math.PI * 2)
+    ctx.arc(0.55 * hgt + sway, -4.55 * hgt, 0.9 * hgt, 0, Math.PI * 2)
     ctx.fill()
   }
 
   private drawPalm(ctx: CanvasRenderingContext2D, leaf: RGB) {
-    ctx.strokeStyle = '#6b4a2b'
-    ctx.lineWidth = 0.4
+    const sway = Math.sin(this.frame * 0.04) * (0.14 + this.rainAmt * 0.28)
+    ctx.fillStyle = 'rgba(0,0,0,0.28)'
+    ctx.beginPath()
+    ctx.ellipse(0.3, -0.05, 1.8, 0.3, 0, 0, Math.PI * 2)
+    ctx.fill()
+    // Curved segmented trunk
+    ctx.strokeStyle = '#5c3d22'
+    ctx.lineWidth = 0.46
+    ctx.lineCap = 'round'
     ctx.beginPath()
     ctx.moveTo(0, 0)
-    ctx.quadraticCurveTo(0.8, -4, 0.4, -8)
+    ctx.quadraticCurveTo(0.85, -4, 0.45 + sway, -8.2)
     ctx.stroke()
-    ctx.strokeStyle = css(leaf)
-    ctx.lineWidth = 0.35
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2
+    ctx.strokeStyle = '#8b623d'
+    ctx.lineWidth = 0.16
+    ctx.beginPath()
+    ctx.moveTo(-0.08, 0)
+    ctx.quadraticCurveTo(0.75, -4, 0.35 + sway, -8.2)
+    ctx.stroke()
+    // Coconuts cluster
+    ctx.fillStyle = '#4a2e14'
+    ctx.beginPath()
+    ctx.arc(0.35 + sway, -7.9, 0.22, 0, Math.PI * 2)
+    ctx.arc(0.62 + sway, -7.85, 0.22, 0, Math.PI * 2)
+    ctx.fill()
+    // Layered arched palm fronds
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2
+      ctx.strokeStyle = i % 2 === 0 ? css(leaf) : css(mixc(leaf, [220, 240, 120], 0.22))
+      ctx.lineWidth = 0.36
       ctx.beginPath()
-      ctx.moveTo(0.4, -8)
-      ctx.quadraticCurveTo(0.4 + Math.cos(a) * 1.8, -8.8 + Math.sin(a) * 0.6, 0.4 + Math.cos(a) * 3, -7.2 + Math.abs(Math.sin(a)) * 0.6)
+      ctx.moveTo(0.45 + sway, -8.2)
+      ctx.quadraticCurveTo(
+        0.45 + sway + Math.cos(a) * 1.9,
+        -9.1 + Math.sin(a) * 0.5,
+        0.45 + sway + Math.cos(a) * 3.3,
+        -7.2 + Math.abs(Math.sin(a)) * 0.7,
+      )
       ctx.stroke()
     }
   }
@@ -1374,126 +1532,285 @@ export class DriveEngine {
 
   private drawStall(ctx: CanvasRenderingContext2D, i: number, s: number) {
     const npc = NPCS[i]
-    ctx.fillStyle = '#5a3a22'
-    ctx.fillRect(-2.6, -2.8, 0.18, 2.8)
-    ctx.fillRect(2.4, -2.8, 0.18, 2.8)
-    ctx.fillStyle = '#b88a4a'
+    // Grounded 3D shadow pad
+    ctx.fillStyle = 'rgba(0,0,0,0.42)'
     ctx.beginPath()
-    ctx.moveTo(-3.2, -2.7)
-    ctx.lineTo(3.2, -2.7)
-    ctx.lineTo(2.4, -3.6)
-    ctx.lineTo(-2.4, -3.6)
+    ctx.ellipse(0.2, 0.05, 3.6, 0.55, 0, 0, Math.PI * 2)
+    ctx.fill()
+
+    // 3D Back interior wall with warm dim lighting
+    const wallG = ctx.createLinearGradient(0, -2.9, 0, 0)
+    wallG.addColorStop(0, '#2a1810')
+    wallG.addColorStop(1, '#1a0e08')
+    ctx.fillStyle = wallG
+    ctx.fillRect(-2.65, -2.85, 5.3, 2.85)
+
+    // 3D Right side wall (depth extrusion)
+    ctx.fillStyle = '#3b2214'
+    ctx.beginPath()
+    ctx.moveTo(2.65, -2.85)
+    ctx.lineTo(3.4, -2.55)
+    ctx.lineTo(3.4, 0)
+    ctx.lineTo(2.65, 0)
     ctx.closePath()
     ctx.fill()
-    ctx.fillStyle = '#8b5a2b'
-    ctx.fillRect(-2.5, -1.1, 5, 1.1)
+
+    // Wooden bamboo/timber support pillars with highlight
+    for (const pxp of [-2.68, 2.48]) {
+      const pg = ctx.createLinearGradient(pxp, 0, pxp + 0.22, 0)
+      pg.addColorStop(0, '#8b5a2b')
+      pg.addColorStop(1, '#3e2412')
+      ctx.fillStyle = pg
+      ctx.fillRect(pxp, -2.95, 0.22, 2.95)
+    }
+
+    // Pitched corrugated tin roof with 3D shading & ribs
+    const roofG = ctx.createLinearGradient(0, -3.75, 0, -2.7)
+    roofG.addColorStop(0, '#c89b5a')
+    roofG.addColorStop(0.55, '#8f6332')
+    roofG.addColorStop(1, '#5a3a18')
+    ctx.fillStyle = roofG
+    ctx.beginPath()
+    ctx.moveTo(-3.35, -2.72)
+    ctx.lineTo(3.45, -2.72)
+    ctx.lineTo(2.65, -3.72)
+    ctx.lineTo(-2.55, -3.72)
+    ctx.closePath()
+    ctx.fill()
+    // Corrugated roof ribs
+    ctx.strokeStyle = 'rgba(0,0,0,0.22)'
+    ctx.lineWidth = 0.06
+    for (let r = -2.4; r <= 2.4; r += 0.48) {
+      ctx.beginPath()
+      ctx.moveTo(r * 0.95, -3.7)
+      ctx.lineTo(r * 1.25, -2.74)
+      ctx.stroke()
+    }
+
+    // Scalloped red & cream awning
+    for (let k = 0; k < 10; k++) {
+      ctx.fillStyle = k % 2 === 0 ? '#dc2626' : '#fef3c7'
+      const ax = -3.2 + k * 0.64
+      ctx.fillRect(ax, -2.76, 0.64, 0.24)
+      ctx.beginPath()
+      ctx.arc(ax + 0.32, -2.52, 0.32, 0, Math.PI)
+      ctx.fill()
+    }
+
+    // Glowing warm Edison bulb + soft radial halo
+    const bulbG = ctx.createRadialGradient(0, -2.35, 0.05, 0, -2.35, 1.8)
+    bulbG.addColorStop(0, 'rgba(254, 240, 138, 0.85)')
+    bulbG.addColorStop(0.35, 'rgba(251, 191, 36, 0.26)')
+    bulbG.addColorStop(1, 'rgba(251, 191, 36, 0)')
+    ctx.fillStyle = bulbG
+    ctx.beginPath()
+    ctx.arc(0, -2.35, 1.8, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#fef9c3'
+    ctx.beginPath()
+    ctx.arc(0, -2.35, 0.13, 0, Math.PI * 2)
+    ctx.fill()
+
+    // Hanging chips / namkeen snack packets
+    const pktColors = ['#facc15', '#22c55e', '#ef4444', '#38bdf8', '#f97316']
+    for (let k = 0; k < 5; k++) {
+      ctx.fillStyle = pktColors[k]
+      ctx.fillRect(-2.4 + k * 0.3, -2.4, 0.22, 0.34)
+      ctx.fillStyle = 'rgba(255,255,255,0.45)'
+      ctx.fillRect(-2.36 + k * 0.3, -2.32, 0.14, 0.08)
+    }
+
+    // 3D Wooden front counter with top ledge & plank lines
+    const cntG = ctx.createLinearGradient(0, -1.2, 0, 0)
+    cntG.addColorStop(0, '#9a6534')
+    cntG.addColorStop(0.2, '#784820')
+    cntG.addColorStop(1, '#4a2910')
+    ctx.fillStyle = cntG
+    ctx.fillRect(-2.6, -1.16, 5.2, 1.16)
+    ctx.fillStyle = '#c48f56'
+    ctx.fillRect(-2.72, -1.24, 5.44, 0.12)
     ctx.fillStyle = npc.accent
-    for (let k = 0; k < 5; k++) ctx.fillRect(-2.3 + k * 1, -1.0, 0.5, 0.12)
-    ctx.fillStyle = '#c8102e'
-    ctx.fillRect(-2.4, -4.6, 4.8, 0.9)
-    if (s > 6) {
-      ctx.fillStyle = '#ffc93c'
+    for (let k = 0; k < 5; k++) ctx.fillRect(-2.3 + k * 1.0, -0.96, 0.52, 0.12)
+
+    // Steaming steel/brass tea boiler + multi-wisp animated steam + glass jars + kulhads
+    const potG = ctx.createLinearGradient(-1.8, -1.7, -1.15, -1.24)
+    potG.addColorStop(0, '#f4f4f5')
+    potG.addColorStop(0.5, '#a1a1aa')
+    potG.addColorStop(1, '#52525b')
+    ctx.fillStyle = potG
+    ctx.fillRect(-1.75, -1.72, 0.62, 0.48)
+    ctx.strokeStyle = 'rgba(255,255,255,0.72)'
+    ctx.lineWidth = 0.06
+    for (let w = 0; w < 2; w++) {
+      const st = Math.sin(this.frame * 0.09 + w * 2) * 0.1
+      ctx.beginPath()
+      ctx.moveTo(-1.55 + w * 0.22, -1.75)
+      ctx.quadraticCurveTo(-1.55 + w * 0.22 + st, -2.05, -1.52 + w * 0.22 - st, -2.35)
+      ctx.stroke()
+    }
+    // Kulhad cups & biscuit jar
+    ctx.fillStyle = '#b45309'
+    for (let k = 0; k < 4; k++) ctx.fillRect(-0.85 + k * 0.28, -1.44, 0.18, 0.2)
+    ctx.fillStyle = 'rgba(224,242,254,0.65)'
+    ctx.fillRect(0.65, -1.66, 0.36, 0.42)
+    ctx.fillStyle = '#d97706'
+    ctx.fillRect(0.7, -1.52, 0.26, 0.26)
+
+    // 3D Framed Illuminated Signboard
+    ctx.fillStyle = '#3b0710'
+    ctx.fillRect(-2.55, -4.72, 5.1, 1.02)
+    const signG = ctx.createLinearGradient(0, -4.66, 0, -3.76)
+    signG.addColorStop(0, '#dc2626')
+    signG.addColorStop(1, '#991b1b')
+    ctx.fillStyle = signG
+    ctx.fillRect(-2.45, -4.64, 4.9, 0.86)
+    ctx.strokeStyle = '#ffc93c'
+    ctx.lineWidth = 0.07
+    ctx.strokeRect(-2.45, -4.64, 4.9, 0.86)
+    if (s > 5) {
+      ctx.fillStyle = '#fef08a'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      textM(ctx, npc.stall, 0, -4.15, 0.42, s)
+      textM(ctx, npc.stall, 0, -4.2, 0.42, s)
     }
-    // Striped awning trim
-    for (let k = 0; k < 8; k++) {
-      ctx.fillStyle = k % 2 === 0 ? '#dc2626' : '#fef3c7'
-      ctx.fillRect(-3.0 + k * 0.75, -2.75, 0.75, 0.24)
-    }
-    // Hanging snack packets (chips/namkeen)
-    const pktColors = ['#facc15', '#22c55e', '#ef4444', '#38bdf8']
-    for (let k = 0; k < 4; k++) {
-      ctx.fillStyle = pktColors[k]
-      ctx.fillRect(-2.35 + k * 0.32, -2.48, 0.22, 0.34)
-    }
-    // Warm hanging bulb
-    ctx.fillStyle = '#fef08a'
-    ctx.beginPath()
-    ctx.arc(0, -2.5, 0.14, 0, Math.PI * 2)
-    ctx.fill()
-    // Steaming aluminum tea kettle + kulhad cups
-    ctx.fillStyle = '#d4d4d8'
-    ctx.fillRect(-1.65, -1.55, 0.55, 0.45)
-    ctx.strokeStyle = 'rgba(255,255,255,0.7)'
-    ctx.lineWidth = 0.06
-    const st = Math.sin(this.frame * 0.1) * 0.08
-    ctx.beginPath()
-    ctx.moveTo(-1.38, -1.6)
-    ctx.quadraticCurveTo(-1.38 + st, -1.9, -1.35 - st, -2.15)
-    ctx.stroke()
-    ctx.fillStyle = '#b45309'
-    for (let k = 0; k < 4; k++) ctx.fillRect(-0.7 + k * 0.3, -1.32, 0.18, 0.22)
   }
 
   private drawNpc(ctx: CanvasRenderingContext2D, i: number) {
     const npc = NPCS[i]
     const wave = Math.sin(this.frame * 0.12) * 0.5
-    ctx.fillStyle = npc.bottomColor
-    ctx.fillRect(-0.22, -0.9, 0.18, 0.9)
-    ctx.fillRect(0.04, -0.9, 0.18, 0.9)
-    ctx.fillStyle = npc.topColor
+    const breath = Math.sin(this.frame * 0.06) * 0.025
+
+    // Grounded drop shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.38)'
     ctx.beginPath()
-    ctx.moveTo(-0.36, -0.55)
-    ctx.lineTo(0.36, -0.55)
-    ctx.lineTo(0.3, -1.45)
-    ctx.lineTo(-0.3, -1.45)
+    ctx.ellipse(0, 0.02, 0.46, 0.12, 0, 0, Math.PI * 2)
+    ctx.fill()
+
+    // Shoes & Shaded Legs / Pants
+    ctx.fillStyle = '#18181b'
+    ctx.fillRect(-0.24, -0.09, 0.2, 0.09)
+    ctx.fillRect(0.04, -0.09, 0.2, 0.09)
+    ctx.fillStyle = npc.bottomColor
+    ctx.fillRect(-0.22, -0.92, 0.18, 0.84)
+    ctx.fillRect(0.04, -0.92, 0.18, 0.84)
+    ctx.fillStyle = 'rgba(0,0,0,0.14)'
+    ctx.fillRect(-0.08, -0.92, 0.04, 0.84)
+    ctx.fillRect(0.18, -0.92, 0.04, 0.84)
+
+    // Shaded Torso with 3D lighting gradient
+    const tg = ctx.createLinearGradient(-0.36, -1.45, 0.36, -0.55)
+    tg.addColorStop(0, npc.topColor)
+    tg.addColorStop(1, '#111116')
+    ctx.fillStyle = npc.outfit === 'white-hoodie-black-jeans' || npc.outfit === 'chai-wala-modi' ? npc.topColor : tg
+    ctx.beginPath()
+    ctx.moveTo(-0.38, -0.52 + breath)
+    ctx.lineTo(0.38, -0.52 + breath)
+    ctx.lineTo(0.31, -1.46 + breath)
+    ctx.lineTo(-0.31, -1.46 + breath)
     ctx.closePath()
     ctx.fill()
 
-    if (npc.outfit === 'traditional-saree') {
-      ctx.strokeStyle = '#ffd166'
-      ctx.lineWidth = 0.08
-      ctx.beginPath()
-      ctx.moveTo(-0.26, -1.42)
-      ctx.lineTo(0.3, -0.6)
-      ctx.stroke()
-    } else if (npc.outfit === 'chai-wala-modi') {
-      // Saffron Nehru jacket over white kurta
-      ctx.fillStyle = '#f97316'
-      ctx.fillRect(-0.28, -1.44, 0.56, 0.78)
-      ctx.fillStyle = '#f8fafc'
-      ctx.fillRect(-0.04, -1.44, 0.08, 0.78)
-    } else if (npc.outfit === 'ayush-saree') {
+    // Outfit-specific details
+    if (npc.outfit === 'traditional-saree' || npc.outfit === 'ayush-saree') {
       ctx.strokeStyle = '#fde047'
       ctx.lineWidth = 0.08
       ctx.beginPath()
-      ctx.moveTo(-0.26, -1.42)
-      ctx.lineTo(0.3, -0.6)
+      ctx.moveTo(-0.28, -1.44 + breath)
+      ctx.lineTo(0.32, -0.58 + breath)
+      ctx.stroke()
+    } else if (npc.outfit === 'chai-wala-modi') {
+      const jg = ctx.createLinearGradient(-0.28, -1.44, 0.28, -0.66)
+      jg.addColorStop(0, '#fb923c')
+      jg.addColorStop(1, '#c2410c')
+      ctx.fillStyle = jg
+      ctx.fillRect(-0.29, -1.44 + breath, 0.58, 0.8)
+      ctx.fillStyle = '#f8fafc'
+      ctx.fillRect(-0.04, -1.44 + breath, 0.08, 0.8)
+    } else if (npc.outfit.includes('hoodie')) {
+      ctx.strokeStyle = npc.outfit === 'black-hoodie-white-pants' ? '#e5e7eb' : '#334155'
+      ctx.lineWidth = 0.035
+      ctx.beginPath()
+      ctx.moveTo(-0.08, -1.4 + breath)
+      ctx.lineTo(-0.09, -1.14 + breath)
+      ctx.moveTo(0.08, -1.4 + breath)
+      ctx.lineTo(0.09, -1.14 + breath)
       ctx.stroke()
     }
 
+    // Arms (clapping for Ayush, waving for others)
     ctx.strokeStyle = npc.outfit.includes('hoodie') ? npc.topColor : npc.skin
-    ctx.lineWidth = 0.12
+    ctx.lineWidth = 0.13
     ctx.lineCap = 'round'
-    ctx.beginPath()
-    ctx.moveTo(-0.3, -1.35)
-    ctx.lineTo(-0.45, -0.75)
-    ctx.moveTo(0.3, -1.35)
-    ctx.lineTo(0.3 + Math.cos(-1.2 + wave) * 0.55, -1.35 + Math.sin(-1.2 + wave) * 0.55)
-    ctx.stroke()
+    if (npc.clapping) {
+      const clap = Math.abs(Math.sin(this.frame * 0.32)) * 0.14
+      ctx.beginPath()
+      ctx.moveTo(-0.3, -1.35 + breath)
+      ctx.lineTo(-0.08 - clap, -1.14 + breath)
+      ctx.moveTo(0.3, -1.35 + breath)
+      ctx.lineTo(0.08 + clap, -1.14 + breath)
+      ctx.stroke()
+      ctx.fillStyle = npc.skin
+      ctx.beginPath()
+      ctx.arc(-0.07 - clap, -1.14 + breath, 0.08, 0, Math.PI * 2)
+      ctx.arc(0.07 + clap, -1.14 + breath, 0.08, 0, Math.PI * 2)
+      ctx.fill()
+    } else {
+      ctx.beginPath()
+      ctx.moveTo(-0.3, -1.35 + breath)
+      ctx.lineTo(-0.46, -0.78 + breath)
+      ctx.moveTo(0.3, -1.35 + breath)
+      ctx.lineTo(0.3 + Math.cos(-1.2 + wave) * 0.55, -1.35 + breath + Math.sin(-1.2 + wave) * 0.55)
+      ctx.stroke()
+    }
+
+    // Neck & 3D-Shaded Head
     ctx.fillStyle = npc.skin
+    ctx.fillRect(-0.07, -1.56 + breath, 0.14, 0.14)
+    const hg = ctx.createRadialGradient(-0.06, -1.74 + breath, 0.03, 0, -1.69 + breath, 0.24)
+    hg.addColorStop(0, '#f3cfb3')
+    hg.addColorStop(0.55, npc.skin)
+    hg.addColorStop(1, '#6b3e24')
+    ctx.fillStyle = hg
     ctx.beginPath()
-    ctx.arc(0, -1.68, 0.2, 0, Math.PI * 2)
+    ctx.arc(0, -1.69 + breath, 0.21, 0, Math.PI * 2)
     ctx.fill()
+
+    // Hair
     ctx.fillStyle = npc.hair
     ctx.beginPath()
-    ctx.arc(0, -1.74, 0.21, Math.PI, 0)
+    ctx.arc(0, -1.75 + breath, 0.22, Math.PI, 0)
+    ctx.fill()
+    if (npc.id === 'sam' || npc.id === 'ayush') {
+      ctx.fillRect(-0.23, -1.76 + breath, 0.1, 0.44)
+      ctx.fillRect(0.13, -1.76 + breath, 0.1, 0.44)
+    }
+
+    // Facial details (eyes, smile, bindi, beard, glasses)
+    ctx.fillStyle = '#18181b'
+    ctx.beginPath()
+    ctx.arc(-0.07, -1.7 + breath, 0.024, 0, Math.PI * 2)
+    ctx.arc(0.07, -1.7 + breath, 0.024, 0, Math.PI * 2)
     ctx.fill()
     if (npc.outfit === 'chai-wala-modi') {
       ctx.fillStyle = '#f1f5f9'
       ctx.beginPath()
-      ctx.arc(0, -1.62, 0.17, 0, Math.PI)
+      ctx.arc(0, -1.62 + breath, 0.18, 0, Math.PI)
       ctx.fill()
-    }
-    if (npc.id === 'sam' || npc.id === 'ayush') ctx.fillRect(-0.22, -1.75, 0.1, 0.4)
-    if (npc.clapping) {
-      const clap = Math.abs(Math.sin(this.frame * 0.32)) * 0.14
-      ctx.fillStyle = npc.skin
+      ctx.strokeStyle = '#94a3b8'
+      ctx.lineWidth = 0.022
+      ctx.strokeRect(-0.13, -1.74 + breath, 0.11, 0.07)
+      ctx.strokeRect(0.02, -1.74 + breath, 0.11, 0.07)
+    } else {
+      ctx.strokeStyle = '#6b2c1a'
+      ctx.lineWidth = 0.024
       ctx.beginPath()
-      ctx.arc(-0.08 - clap, -1.18, 0.08, 0, Math.PI * 2)
-      ctx.arc(0.08 + clap, -1.18, 0.08, 0, Math.PI * 2)
+      ctx.arc(0, -1.63 + breath, 0.065, 0.15 * Math.PI, 0.85 * Math.PI)
+      ctx.stroke()
+    }
+    if (npc.id === 'sam' || npc.id === 'ayush') {
+      ctx.fillStyle = '#dc2626'
+      ctx.beginPath()
+      ctx.arc(0, -1.78 + breath, 0.024, 0, Math.PI * 2)
       ctx.fill()
     }
   }
