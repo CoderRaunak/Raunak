@@ -7,6 +7,8 @@ const CAM_H = 2.2
 const FAR = 560
 const LANES_SAME = [-5.25, -1.75]
 const LANES_ONCOMING = [1.75, 5.25]
+const ZEBRA_SPACING = 180
+const ZEBRA_OFFSET = 110
 const PHASE_T: Record<Phase, number> = { morning: 0, afternoon: 0.25, sunset: 0.5, night: 0.75 }
 
 type RGB = [number, number, number]
@@ -69,6 +71,17 @@ type Bird = {
 }
 type Light = { x: number; y: number; r: number; c: string }
 type Obj = { z: number; kind: number; x: number; a: number; b: number }
+type Crosser = {
+  k: number
+  z: number
+  x: number
+  dir: 1 | -1
+  speed: number
+  seed: number
+  cycle: number
+  wait: number
+  hurry: number
+}
 
 export type HudRefs = {
   speed?: HTMLElement | null
@@ -146,6 +159,8 @@ export class DriveEngine {
   private clapTimer = 0
 
   private vehicles: Vehicle[] = []
+  private crossers: Crosser[] = []
+  private hornAlert = 0
   private birds: Bird[] = []
   private birdTimer = 5
   private drops: { x: number; y: number; r: number }[] = []
@@ -231,6 +246,7 @@ export class DriveEngine {
   honk() {
     audio.horn()
     this.scareBirds()
+    this.hornAlert = 2.4
     this.shake = 0.5
     const el = this.hud.cabin
     if (el) {
@@ -522,7 +538,9 @@ export class DriveEngine {
       }
     }
 
+    this.hornAlert = Math.max(0, this.hornAlert - dt)
     this.updateVehicles(dt)
+    this.updateCrossers(dt)
     this.updateBirds(dt)
     this.updateRain(dt)
 
@@ -592,6 +610,91 @@ export class DriveEngine {
           color2: TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
           seed: Math.random() * 1000,
         })
+      }
+    }
+  }
+
+  private updateCrossers(dt: number) {
+    const tr = this.traveled
+    const minK = Math.floor((tr - 40 - ZEBRA_OFFSET) / ZEBRA_SPACING)
+    const maxK = Math.ceil((tr + FAR + 40 - ZEBRA_OFFSET) / ZEBRA_SPACING)
+
+    // Remove pedestrians belonging to crossings far behind or far ahead
+    this.crossers = this.crossers.filter((c) => c.k >= minK && c.k <= maxK)
+
+    // Ensure every active upcoming zebra crossing has 2-3 crossing pedestrians
+    for (let k = minK; k <= maxK; k++) {
+      if (k < 0) continue
+      if (this.crossers.some((c) => c.k === k)) continue
+      const worldZ = k * ZEBRA_SPACING + ZEBRA_OFFSET
+      const count = hash(k * 7.31 + 1.9) > 0.45 ? 3 : 2
+      for (let p = 0; p < count; p++) {
+        const seed = hash(k * 23.7 + p * 11.3 + 4.1)
+        const dir: 1 | -1 = (p + k) % 2 === 0 ? 1 : -1
+        // Place some mid-crossing and some starting from the roadside curb
+        const startX = p === 0 ? (seed - 0.5) * 9.5 : dir === 1 ? -8.8 + seed * 3.5 : 8.8 - seed * 3.5
+        this.crossers.push({
+          k,
+          z: worldZ + 0.7 + p * 1.15,
+          x: startX,
+          dir,
+          speed: 1.35 + seed * 0.65,
+          seed,
+          cycle: seed * 14,
+          wait: p === 0 ? 0 : seed * 1.6,
+          hurry: 0,
+        })
+      }
+    }
+
+    for (const c of this.crossers) {
+      const relZ = c.z - tr
+      const onRoad = Math.abs(c.x) < 7.1
+
+      // Hurry/jog across if truck is approaching fast or player honks
+      const truckThreat =
+        onRoad &&
+        this.started &&
+        ((this.hornAlert > 0 && relZ > -6 && relZ < 115) ||
+          (relZ > 0 && relZ < 58 && Math.abs(this.speed) > 18 && Math.abs(c.x - this.camX) < 3.8))
+      if (truckThreat) {
+        c.hurry = 1.4
+        c.wait = 0
+      } else {
+        c.hurry = Math.max(0, c.hurry - dt * 0.9)
+      }
+
+      if (c.wait > 0) {
+        c.wait -= dt
+        c.cycle += dt * 1.2
+        continue
+      }
+
+      const mult = c.hurry > 0 ? 2.15 : 1
+      const stepSpd = c.speed * mult
+      c.x += c.dir * stepSpd * dt
+      c.cycle += dt * stepSpd * (c.hurry > 0 ? 5.6 : 4.6)
+
+      // Pause briefly at roadside edge before turning around to cross back
+      if (c.x > 9.3) {
+        c.x = 9.3
+        c.dir = -1
+        c.wait = 1.0 + hash(c.seed * 19 + this.frame * 0.01) * 2.2
+      } else if (c.x < -9.3) {
+        c.x = -9.3
+        c.dir = 1
+        c.wait = 1.0 + hash(c.seed * 29 + this.frame * 0.01) * 2.2
+      }
+
+      // Near-miss dodge if truck gets right onto the crossing while pedestrian is in lane
+      if (this.started && Math.abs(relZ) < 2.2 && Math.abs(c.x - this.camX) < 1.25 && Math.abs(this.speed) > 10) {
+        const dodgeDir = c.x >= this.camX ? 1 : -1
+        c.x = clamp(c.x + dodgeDir * 2.2, -9.2, 9.2)
+        c.dir = dodgeDir
+        c.hurry = 2.0
+        audio.thud()
+        this.shake = Math.max(this.shake, 0.7)
+        this.speed *= 0.75
       }
     }
   }
@@ -1024,6 +1127,47 @@ export class DriveEngine {
     quad(0.15, 0.3, zNear, FAR)
     ctx.fill()
 
+    // Painted Highway Zebra Crossings, Stop Bars & Yellow Warning Rumble Strips
+    const zFirstCross = Math.max(0, Math.floor((this.traveled - 12 - ZEBRA_OFFSET) / ZEBRA_SPACING))
+    const zLastCross = Math.ceil((this.traveled + FAR - ZEBRA_OFFSET) / ZEBRA_SPACING)
+    const zebraLanesLeft = [-6.45, -5.3, -4.15, -3.0, -1.85, -0.78]
+    const zebraLanesRight = [0.78, 1.85, 3.0, 4.15, 5.3, 6.45]
+
+    for (let k = zFirstCross; k <= zLastCross; k++) {
+      const cz = k * ZEBRA_SPACING + ZEBRA_OFFSET - this.traveled
+      if (cz + 7 < zNear || cz - 18 > FAR) continue
+
+      // Yellow warning rumble strips 12-16m before crossing on driver's side
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.75)'
+      ctx.beginPath()
+      for (const rzOff of [-16, -13.5, -11]) {
+        const rz0 = cz + rzOff
+        const rz1 = rz0 + 0.45
+        if (rz1 > zNear && rz0 < FAR) quad(-6.75, -0.45, Math.max(rz0, zNear), Math.min(rz1, FAR))
+      }
+      ctx.fill()
+
+      // Solid white stop bars + crisp 12-bar zebra crossing stripes
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
+      ctx.beginPath()
+      const sb0 = cz - 2.6
+      const sb1 = cz - 2.0
+      if (sb1 > zNear && sb0 < FAR) quad(-6.75, -0.45, Math.max(sb0, zNear), Math.min(sb1, FAR))
+      const ob0 = cz + 5.8
+      const ob1 = cz + 6.4
+      if (ob1 > zNear && ob0 < FAR) quad(0.45, 6.75, Math.max(ob0, zNear), Math.min(ob1, FAR))
+
+      const zz0 = cz
+      const zz1 = cz + 4.2
+      if (zz1 > zNear && zz0 < FAR) {
+        const clamped0 = Math.max(zz0, zNear)
+        const clamped1 = Math.min(zz1, FAR)
+        for (const zx of zebraLanesLeft) quad(zx - 0.32, zx + 0.32, clamped0, clamped1)
+        for (const zx of zebraLanesRight) quad(zx - 0.32, zx + 0.32, clamped0, clamped1)
+      }
+      ctx.fill()
+    }
+
     type PedInfo = {
       seed: number
       role: 'walk' | 'shop' | 'chat'
@@ -1152,6 +1296,34 @@ export class DriveEngine {
     if (pumpRel > zNear && pumpRel < FAR) {
       objs.push({ z: pumpRel, kind: 12, x: -13.2, a: 0, b: 0 })
     }
+
+    // Zebra Crossing Signposts on both sides of the highway
+    for (let k = zFirstCross; k <= zLastCross; k++) {
+      const worldZ = k * ZEBRA_SPACING + ZEBRA_OFFSET
+      const cz = worldZ - tr
+      if (cz > zNear && cz < FAR) {
+        if (Math.abs(worldZ - this.npcZ) > 12) {
+          objs.push({ z: cz - 0.8, kind: 13, x: -8.35, a: k, b: -1 })
+        }
+        objs.push({ z: cz + 4.8, kind: 13, x: 8.35, a: k, b: 1 })
+      }
+    }
+
+    // Active pedestrians crossing the zebra crossings
+    for (const c of this.crossers) {
+      const cz = c.z - tr
+      if (cz > zNear && cz < FAR) {
+        const pedIdx = peds.length
+        peds.push({
+          seed: c.seed,
+          role: c.wait > 0 ? 'chat' : 'walk',
+          dir: c.dir,
+          cycle: c.cycle,
+          side: c.dir,
+        })
+        objs.push({ z: cz, kind: 11, x: c.x, a: pedIdx, b: 0 })
+      }
+    }
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i]
       const z = v.z - tr
@@ -1215,6 +1387,9 @@ export class DriveEngine {
         case 12:
           this.drawFuelStation3D(ctx, o.x, s, night, sx, sy, lights)
           if (o.z < 170) labels.push({ x: sx + 1.5 * s, y: sy - 5.9 * s, text: '⛽ DIESEL & PETROL PUMP', color: '#f59e0b' })
+          break
+        case 13:
+          this.drawZebraSign(ctx, night, sx, sy, s, lights)
           break
         case 10: {
           const v = this.vehicles[o.a]
@@ -1769,6 +1944,70 @@ export class DriveEngine {
     ctx.fillStyle = '#6d6d72'
     ctx.fillRect(-0.12, -9, 0.24, 9)
     ctx.fillRect(-1.4, -8.6, 2.8, 0.15)
+  }
+
+  private drawZebraSign(
+    ctx: CanvasRenderingContext2D,
+    night: number,
+    sx: number,
+    sy: number,
+    s: number,
+    lights: Light[],
+  ) {
+    // Striped Indian highway steel pole
+    ctx.fillStyle = '#e5e7eb'
+    ctx.fillRect(-0.09, -3.55, 0.18, 3.55)
+    ctx.fillStyle = '#18181b'
+    for (let y = -0.6; y > -3.1; y -= 0.7) ctx.fillRect(-0.09, y, 0.18, 0.32)
+
+    // Indian IRC Blue Square Pedestrian Crossing Board
+    ctx.fillStyle = '#1d4ed8'
+    ctx.beginPath()
+    ctx.roundRect(-0.62, -3.45, 1.24, 1.24, 0.1)
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 0.06
+    ctx.stroke()
+
+    // White inner triangle
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath()
+    ctx.moveTo(0, -3.3)
+    ctx.lineTo(0.48, -2.38)
+    ctx.lineTo(-0.48, -2.38)
+    ctx.closePath()
+    ctx.fill()
+
+    // Black zebra stripes & walking silhouette inside triangle
+    ctx.fillStyle = '#111114'
+    for (let k = -2; k <= 2; k++) ctx.fillRect(k * 0.13 - 0.035, -2.52, 0.07, 0.1)
+    ctx.beginPath()
+    ctx.arc(0.02, -3.02, 0.08, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.strokeStyle = '#111114'
+    ctx.lineWidth = 0.075
+    ctx.lineCap = 'round'
+    ctx.beginPath()
+    ctx.moveTo(0, -2.93)
+    ctx.lineTo(-0.02, -2.72)
+    ctx.lineTo(-0.14, -2.54)
+    ctx.moveTo(-0.02, -2.72)
+    ctx.lineTo(0.14, -2.54)
+    ctx.moveTo(-0.15, -2.8)
+    ctx.lineTo(0.14, -2.84)
+    ctx.stroke()
+
+    // Blinking Amber Warning Beacon on top of the post
+    const blink = Math.sin(this.frame * 0.18) > 0
+    ctx.fillStyle = '#27272a'
+    ctx.fillRect(-0.18, -3.86, 0.36, 0.34)
+    ctx.fillStyle = blink ? '#fbbf24' : '#78350f'
+    ctx.beginPath()
+    ctx.arc(0, -3.69, 0.13, 0, Math.PI * 2)
+    ctx.fill()
+    if (blink && s > 2.2) {
+      lights.push({ x: sx, y: sy - 3.69 * s, r: Math.max(5, s * (0.85 + night * 0.65)), c: '251,191,36' })
+    }
   }
 
   private drawMilestone(ctx: CanvasRenderingContext2D, k: number, s: number) {
