@@ -1,6 +1,16 @@
 export type Phase = 'morning' | 'afternoon' | 'sunset' | 'night'
 export type Season = 'summer' | 'monsoon' | 'winter'
 export type PageId = 'home' | 'about' | 'projects' | 'journey'
+export type PovMode = 'cabin' | 'hood' | 'chase'
+export type Gear = 'R' | 'N' | '1' | '2' | '3' | '4' | '5'
+
+export const GEARS: Gear[] = ['R', 'N', '1', '2', '3', '4', '5']
+export const POV_MODES: PovMode[] = ['cabin', 'hood', 'chase']
+export const POV_LABEL: Record<PovMode, string> = {
+  cabin: 'Cabin POV',
+  hood: 'Hood Cam',
+  chase: '3rd Person',
+}
 
 export const PHASES: Phase[] = ['morning', 'afternoon', 'sunset', 'night']
 export const SEASONS: Season[] = ['summer', 'monsoon', 'winter']
@@ -18,7 +28,12 @@ export const SEASON_LABEL: Record<Season, string> = {
   winter: 'Winter',
 }
 
-export type NpcOutfit = 'black-hoodie-white-pants' | 'white-hoodie-black-jeans' | 'traditional-saree' | 'chai-wala'
+export type NpcOutfit =
+  | 'black-hoodie-white-pants'
+  | 'white-hoodie-black-jeans'
+  | 'traditional-saree'
+  | 'chai-wala-modi'
+  | 'ayush-saree'
 
 export type Npc = {
   id: string
@@ -35,6 +50,7 @@ export type Npc = {
   skin: string
   accent: string
   audioSrc?: string
+  clapping?: boolean
 }
 
 export const NPCS: Npc[] = [
@@ -90,17 +106,33 @@ export const NPCS: Npc[] = [
     id: 'chaiwala',
     name: 'Chai Wala',
     title: 'Highway Tapri • Koyal Special',
-    stall: 'KOYAL CHAI TAPRI',
+    stall: 'MITRON CHAI TAPRI',
     dialogue: 'Ek baar sendha namak laga ke chai piyo—awaaz bilkul koyal ki tarah niklegi!',
     action: { label: 'Replay Koyal Audio' },
-    outfit: 'chai-wala',
-    topColor: '#e6d7b9',
-    bottomColor: '#5c4b3b',
-    kurta: '#e6d7b9',
-    hair: '#1f1a17',
-    skin: '#b87449',
+    outfit: 'chai-wala-modi',
+    topColor: '#f8fafc',
+    bottomColor: '#e2e8f0',
+    kurta: '#ff9933',
+    hair: '#e5e7eb',
+    skin: '#d6a481',
     accent: '#ff9933',
-    audioSrc: '/audio/koyal.mp3',
+    audioSrc: './audio/koyal.mp3',
+  },
+  {
+    id: 'ayush',
+    name: 'Ayush',
+    title: 'Highway Blessing • Toll Stop',
+    stall: "AYUSH'S BLESSING POINT",
+    dialogue: 'Ae hero! Gaadi roko, dua lete jao—safar mangalmay hoga!',
+    action: { label: 'Take Blessings & Go' },
+    outfit: 'ayush-saree',
+    topColor: '#e11d48',
+    bottomColor: '#be123c',
+    kurta: '#e11d48',
+    hair: '#1c1917',
+    skin: '#c6865c',
+    accent: '#f472b6',
+    clapping: true,
   },
 ]
 
@@ -259,8 +291,8 @@ export const PROJECTS: Project[] = [
   {
     title: 'Desi Truck Driver',
     tagline: 'This very highway',
-    description: 'The portfolio you are driving right now — canvas highway, YouTube cassettes, NPCs & ghost lore.',
-    tech: ['Next.js', 'Canvas', 'YouTube API'],
+    description: 'The portfolio you are driving right now — multi-POV highway, gearbox, NPCs & ghost lore.',
+    tech: ['Next.js', 'Canvas', 'Web Audio'],
     demo: 'https://code-rishii.github.io',
     github: 'https://github.com/code-rishii',
     color: '#c8102e',

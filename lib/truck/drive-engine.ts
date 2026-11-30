@@ -1,5 +1,5 @@
 import { audio } from './audio-engine'
-import { CITIES, GHOSTS, NPCS, PHASES, ROUTE_KM, SEASONS, type GhostLore, type Phase, type Season } from './data'
+import { CITIES, GHOSTS, NPCS, PHASES, ROUTE_KM, SEASONS, type Gear, type GhostLore, type Phase, type PovMode, type Season } from './data'
 
 export const LAYOUT = { horizon: 0.42, hood: 0.625, dash: 0.7 }
 
@@ -130,6 +130,9 @@ export class DriveEngine {
   private lastNearNpc: number | null = null
   private nightScaresEnabled = true
   private scareTimer = 26
+  private pov: PovMode = 'cabin'
+  private gear: Gear = '1'
+  private clapTimer = 0
 
   private vehicles: Vehicle[] = []
   private birds: Bird[] = []
@@ -251,12 +254,21 @@ export class DriveEngine {
     this.nightScaresEnabled = on
   }
 
+  setPov(m: PovMode) {
+    this.pov = m
+  }
+
+  setGear(g: Gear) {
+    this.gear = g
+    if (g !== 'R') audio.setReverseBeep(false)
+  }
+
   triggerJumpscare() {
     const ghost = GHOSTS[Math.floor(Math.random() * GHOSTS.length)]
     audio.playGhostScare(ghost.id)
-    this.shake = 1.25
+    this.shake = 1.6
     this.cb.onJumpscare?.(ghost)
-    window.setTimeout(() => this.cb.onJumpscare?.(null), 2400)
+    window.setTimeout(() => this.cb.onJumpscare?.(null), 4500)
   }
 
   setSeason(s: Season | 'auto') {
@@ -358,19 +370,30 @@ export class DriveEngine {
     const prevSpeed = this.speed
 
     void cruise
+    const gearMax: Record<Gear, number> = { R: -28, N: 0, '1': 26, '2': 50, '3': 78, '4': 106, '5': 135 }
     if (!this.started) {
       this.speed = 0
+    } else if (this.gear === 'R') {
+      if (gas) this.speed = Math.max(gearMax.R, this.speed - 18 * dt)
+      else if (brake) this.speed = Math.min(0, this.speed + 40 * dt)
+      else this.speed = Math.min(0, this.speed + 8 * dt)
+    } else if (this.gear === 'N') {
+      if (brake) this.speed = this.speed > 0 ? Math.max(0, this.speed - 42 * dt) : Math.min(0, this.speed + 42 * dt)
+      else this.speed *= Math.max(0, 1 - 0.5 * dt)
     } else {
-      if (gas) this.speed = Math.min(130, this.speed + 24 * dt)
+      const top = gearMax[this.gear]
+      if (gas) this.speed = Math.min(top, this.speed + 24 * dt)
       else if (brake) this.speed = Math.max(0, this.speed - 45 * dt)
       else this.speed = Math.max(0, this.speed - 6 * dt)
     }
+    audio.setReverseBeep(this.started && this.gear === 'R' && this.speed < -0.8)
 
     if (this.speed > 92 && this.speed > prevSpeed) this.scareBirds()
 
     const ms = this.speed / 3.6
     const lateral = this.npcState === 'approach' || this.npcState === 'stopped' ? 0 : 1
-    this.camX += this.steer * dt * 7.5 * clamp(this.speed / 45, 0, 1) * lateral
+    const steerDir = this.speed < 0 ? -1 : 1
+    this.camX += this.steer * steerDir * dt * 7.5 * clamp(Math.abs(this.speed) / 45, 0, 1) * lateral
     this.camX = clamp(this.camX, -6.4, 6.4)
     if (Math.abs(this.camX) > 6.1 && this.speed > 5) this.shake = Math.max(this.shake, 0.15)
     this.traveled += ms * dt
@@ -384,6 +407,15 @@ export class DriveEngine {
     this.shake = Math.max(0, this.shake - dt * 1.4)
 
     const distToNpc = this.npcZ - this.traveled
+    const currentNpc = NPCS[this.npcIndex]
+    if (this.started && currentNpc?.clapping && distToNpc > -10 && distToNpc < 95) {
+      const proximity = clamp(1 - Math.abs(distToNpc) / 95, 0.1, 1)
+      this.clapTimer -= dt
+      if (this.clapTimer <= 0) {
+        audio.playClap(proximity)
+        this.clapTimer = 0.65 - proximity * 0.48
+      }
+    }
     const near = this.started && distToNpc > -18 && distToNpc < 40 ? this.npcIndex : null
     if (near !== this.lastNearNpc) {
       this.lastNearNpc = near
@@ -927,7 +959,11 @@ export class DriveEngine {
       ctx.fillRect(0, 0, W, H)
     }
 
-    this.drawHood(ctx, night)
+    if (this.pov !== 'chase') {
+      this.drawHood(ctx, night)
+    } else {
+      this.drawChaseTruck(ctx, night)
+    }
     for (const b of this.birds) this.drawBird(ctx, b)
 
     const dark = (1 - sky.light) * 0.78 + this.rainAmt * 0.12
@@ -1236,6 +1272,73 @@ export class DriveEngine {
     }
   }
 
+  private drawChaseTruck(ctx: CanvasRenderingContext2D, night: number) {
+    const W = this.w
+    const H = this.h
+    const tx = W * 0.5 + this.steer * W * 0.05
+    const ty = H * 0.84 + Math.sin(this.frame * 0.35) * (Math.abs(this.speed) > 2 ? 1.8 : 0.3)
+    const tw = Math.min(260, W * 0.34)
+    const th = tw * 0.72
+
+    ctx.save()
+    // Ground shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.45)'
+    ctx.beginPath()
+    ctx.ellipse(tx, ty + th * 0.2, tw * 0.58, th * 0.14, 0, 0, Math.PI * 2)
+    ctx.fill()
+
+    // Rear wheels
+    ctx.fillStyle = '#111114'
+    ctx.fillRect(tx - tw * 0.44, ty + th * 0.02, tw * 0.16, th * 0.2)
+    ctx.fillRect(tx + tw * 0.28, ty + th * 0.02, tw * 0.16, th * 0.2)
+
+    // Cargo body with 3D gradient shading
+    const bg = ctx.createLinearGradient(tx - tw * 0.5, ty - th * 0.75, tx + tw * 0.5, ty)
+    bg.addColorStop(0, '#b91c1c')
+    bg.addColorStop(0.5, '#ea580c')
+    bg.addColorStop(1, '#9a3412')
+    ctx.fillStyle = bg
+    ctx.fillRect(tx - tw * 0.48, ty - th * 0.78, tw * 0.96, th * 0.84)
+
+    // Top tarpaulin
+    ctx.fillStyle = '#1e3a8a'
+    ctx.beginPath()
+    ctx.moveTo(tx - tw * 0.48, ty - th * 0.78)
+    ctx.quadraticCurveTo(tx, ty - th * 0.96, tx + tw * 0.48, ty - th * 0.78)
+    ctx.fill()
+
+    // Desi yellow/teal border art
+    ctx.strokeStyle = '#ffc93c'
+    ctx.lineWidth = 3
+    ctx.strokeRect(tx - tw * 0.44, ty - th * 0.72, tw * 0.88, th * 0.72)
+
+    // HORN OK PLEASE text
+    ctx.fillStyle = '#fef08a'
+    ctx.font = `900 ${Math.max(10, Math.round(tw * 0.085))}px ui-sans-serif, system-ui, sans-serif`
+    ctx.textAlign = 'center'
+    ctx.fillText('HORN OK PLEASE', tx, ty - th * 0.44)
+    ctx.fillStyle = '#ffffff'
+    ctx.font = `700 ${Math.max(8, Math.round(tw * 0.055))}px ui-sans-serif, system-ui, sans-serif`
+    ctx.fillText('USE DIPPER AT NIGHT', tx, ty - th * 0.28)
+
+    // Rear bumper & glowing brake / reverse lights
+    ctx.fillStyle = '#27272a'
+    ctx.fillRect(tx - tw * 0.5, ty - th * 0.02, tw, th * 0.11)
+    const braking = this.keys.brake || Math.abs(this.speed) < 2
+    const reversing = this.gear === 'R'
+    ctx.fillStyle = reversing ? '#ffffff' : braking ? '#ff2a2a' : '#991b1b'
+    ctx.fillRect(tx - tw * 0.44, ty, tw * 0.14, th * 0.07)
+    ctx.fillRect(tx + tw * 0.3, ty, tw * 0.14, th * 0.07)
+    if (night > 0.2 || braking || reversing) {
+      ctx.fillStyle = reversing ? 'rgba(255,255,255,0.45)' : 'rgba(255,40,40,0.45)'
+      ctx.beginPath()
+      ctx.arc(tx - tw * 0.37, ty + th * 0.035, tw * 0.12, 0, Math.PI * 2)
+      ctx.arc(tx + tw * 0.37, ty + th * 0.035, tw * 0.12, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+  }
+
   private drawStall(ctx: CanvasRenderingContext2D, i: number, s: number) {
     const npc = NPCS[i]
     ctx.fillStyle = '#5a3a22'
@@ -1261,10 +1364,34 @@ export class DriveEngine {
       ctx.textBaseline = 'middle'
       textM(ctx, npc.stall, 0, -4.15, 0.42, s)
     }
-    ctx.fillStyle = '#d0d0d0'
-    ctx.fillRect(-1.6, -1.5, 0.5, 0.4)
-    ctx.fillStyle = '#f2e6c8'
-    for (let k = 0; k < 3; k++) ctx.fillRect(-0.6 + k * 0.35, -1.35, 0.2, 0.25)
+    // Striped awning trim
+    for (let k = 0; k < 8; k++) {
+      ctx.fillStyle = k % 2 === 0 ? '#dc2626' : '#fef3c7'
+      ctx.fillRect(-3.0 + k * 0.75, -2.75, 0.75, 0.24)
+    }
+    // Hanging snack packets (chips/namkeen)
+    const pktColors = ['#facc15', '#22c55e', '#ef4444', '#38bdf8']
+    for (let k = 0; k < 4; k++) {
+      ctx.fillStyle = pktColors[k]
+      ctx.fillRect(-2.35 + k * 0.32, -2.48, 0.22, 0.34)
+    }
+    // Warm hanging bulb
+    ctx.fillStyle = '#fef08a'
+    ctx.beginPath()
+    ctx.arc(0, -2.5, 0.14, 0, Math.PI * 2)
+    ctx.fill()
+    // Steaming aluminum tea kettle + kulhad cups
+    ctx.fillStyle = '#d4d4d8'
+    ctx.fillRect(-1.65, -1.55, 0.55, 0.45)
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)'
+    ctx.lineWidth = 0.06
+    const st = Math.sin(this.frame * 0.1) * 0.08
+    ctx.beginPath()
+    ctx.moveTo(-1.38, -1.6)
+    ctx.quadraticCurveTo(-1.38 + st, -1.9, -1.35 - st, -2.15)
+    ctx.stroke()
+    ctx.fillStyle = '#b45309'
+    for (let k = 0; k < 4; k++) ctx.fillRect(-0.7 + k * 0.3, -1.32, 0.18, 0.22)
   }
 
   private drawNpc(ctx: CanvasRenderingContext2D, i: number) {
@@ -1289,9 +1416,19 @@ export class DriveEngine {
       ctx.moveTo(-0.26, -1.42)
       ctx.lineTo(0.3, -0.6)
       ctx.stroke()
-    } else if (npc.outfit === 'chai-wala') {
-      ctx.fillStyle = '#c8102e'
-      ctx.fillRect(-0.26, -1.45, 0.14, 0.8)
+    } else if (npc.outfit === 'chai-wala-modi') {
+      // Saffron Nehru jacket over white kurta
+      ctx.fillStyle = '#f97316'
+      ctx.fillRect(-0.28, -1.44, 0.56, 0.78)
+      ctx.fillStyle = '#f8fafc'
+      ctx.fillRect(-0.04, -1.44, 0.08, 0.78)
+    } else if (npc.outfit === 'ayush-saree') {
+      ctx.strokeStyle = '#fde047'
+      ctx.lineWidth = 0.08
+      ctx.beginPath()
+      ctx.moveTo(-0.26, -1.42)
+      ctx.lineTo(0.3, -0.6)
+      ctx.stroke()
     }
 
     ctx.strokeStyle = npc.outfit.includes('hoodie') ? npc.topColor : npc.skin
@@ -1311,7 +1448,21 @@ export class DriveEngine {
     ctx.beginPath()
     ctx.arc(0, -1.74, 0.21, Math.PI, 0)
     ctx.fill()
-    if (npc.id === 'sam') ctx.fillRect(-0.22, -1.75, 0.1, 0.4)
+    if (npc.outfit === 'chai-wala-modi') {
+      ctx.fillStyle = '#f1f5f9'
+      ctx.beginPath()
+      ctx.arc(0, -1.62, 0.17, 0, Math.PI)
+      ctx.fill()
+    }
+    if (npc.id === 'sam' || npc.id === 'ayush') ctx.fillRect(-0.22, -1.75, 0.1, 0.4)
+    if (npc.clapping) {
+      const clap = Math.abs(Math.sin(this.frame * 0.32)) * 0.14
+      ctx.fillStyle = npc.skin
+      ctx.beginPath()
+      ctx.arc(-0.08 - clap, -1.18, 0.08, 0, Math.PI * 2)
+      ctx.arc(0.08 + clap, -1.18, 0.08, 0, Math.PI * 2)
+      ctx.fill()
+    }
   }
 
   private drawVehicle(ctx: CanvasRenderingContext2D, v: Vehicle, s: number) {
@@ -1524,19 +1675,21 @@ export class DriveEngine {
       ctx.fillRect(0, 0, w, h)
       for (const v of this.vehicles) {
         const dz = this.traveled - v.z
-        if (dz > 2 && dz < 90) {
-          const p = clamp(1 - dz / 90, 0.05, 1)
-          const mx = vpx + (side === 0 ? -1 : 1) * (1 - p) * w * 0.12
-          const my = hz + (h - hz) * p * p * 0.85
+        if (dz > -6 && dz < 110) {
+          const p = clamp(1 - dz / 110, 0.15, 1)
+          const vw = w * (v.kind === 'truck' || v.kind === 'bus' ? 0.34 : 0.26) * p
+          const vh = vw * (v.kind === 'truck' || v.kind === 'bus' ? 0.95 : 0.62)
+          const mx = vpx + (side === 0 ? -1 : 1) * (0.12 + 0.22 * p) * w
+          const my = hz + (h - hz) * (0.12 + 0.72 * p * p)
           ctx.fillStyle = v.color
-          ctx.fillRect(mx - 6 * p, my - 5 * p, 12 * p, 6 * p)
-          if (night > 0.25) {
-            ctx.fillStyle = `rgba(255,244,200,${0.75 * night})`
-            ctx.beginPath()
-            ctx.arc(mx - 3 * p, my - 1 * p, 2.2 * p, 0, Math.PI * 2)
-            ctx.arc(mx + 3 * p, my - 1 * p, 2.2 * p, 0, Math.PI * 2)
-            ctx.fill()
-          }
+          ctx.fillRect(mx - vw / 2, my - vh, vw, vh)
+          // Windshield
+          ctx.fillStyle = '#1e293b'
+          ctx.fillRect(mx - vw * 0.38, my - vh * 0.85, vw * 0.76, vh * 0.32)
+          // Headlights
+          ctx.fillStyle = night > 0.2 ? `rgba(255,246,200,${0.95})` : 'rgba(255,255,230,0.85)'
+          ctx.fillRect(mx - vw * 0.42, my - vh * 0.28, vw * 0.18, vh * 0.16)
+          ctx.fillRect(mx + vw * 0.24, my - vh * 0.28, vw * 0.18, vh * 0.16)
         }
       }
       if (this.rainAmt > 0.15) {
@@ -1565,14 +1718,14 @@ export class DriveEngine {
 
   private updateHud() {
     const h = this.hud
-    this.setText('speed', h.speed, String(Math.round(this.speed)))
+    this.setText('speed', h.speed, String(Math.round(Math.abs(this.speed))))
     this.setText('rpm', h.rpmText, (this.rpm * 4).toFixed(1))
     this.setText('dist', h.distance, (this.traveled / 1000).toFixed(2))
     const hours = (6 + (this.time % 1) * 24) % 24
     const hh = Math.floor(hours)
     const mm = Math.floor((hours - hh) * 60)
     this.setText('clock', h.clock, `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`)
-    const gear = this.speed < 0.5 ? 'P' : 'D'
+    const gear = this.gear
     if (h.gear && this.hudCache.gear !== gear) {
       this.hudCache.gear = gear
       h.gear.dataset.gear = gear

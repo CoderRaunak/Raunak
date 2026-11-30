@@ -2,6 +2,7 @@
 
 import { useState, type RefObject } from 'react'
 import {
+  Camera,
   ChevronDown,
   Clock,
   CloudLightning,
@@ -18,7 +19,20 @@ import {
   Sunset,
 } from 'lucide-react'
 import type { HudRefs } from '@/lib/truck/drive-engine'
-import { CITIES, NPCS, PHASE_LABEL, ROUTE_KM, SEASON_LABEL, type Phase, type Season } from '@/lib/truck/data'
+import {
+  CITIES,
+  GEARS,
+  NPCS,
+  PHASE_LABEL,
+  POV_LABEL,
+  POV_MODES,
+  ROUTE_KM,
+  SEASON_LABEL,
+  type Gear,
+  type Phase,
+  type PovMode,
+  type Season,
+} from '@/lib/truck/data'
 
 const ROUTE_PATH = 'M10 70 C 40 60, 40 30, 70 34 S 110 60, 130 40 S 160 10, 190 18'
 
@@ -58,6 +72,8 @@ export function HudPanel({
   phaseMode,
   season,
   seasonMode,
+  pov,
+  gear,
   timeSlider,
   rainOverride,
   fogOverride,
@@ -65,6 +81,8 @@ export function HudPanel({
   scaresOn,
   onPhase,
   onSeason,
+  onPov,
+  onGear,
   onTimeSlider,
   onRainOverride,
   onFogOverride,
@@ -79,6 +97,8 @@ export function HudPanel({
   phaseMode: Phase | 'auto'
   season: Season
   seasonMode: Season | 'auto'
+  pov: PovMode
+  gear: Gear
   timeSlider: number | null
   rainOverride: number | null
   fogOverride: number | null
@@ -86,6 +106,8 @@ export function HudPanel({
   scaresOn: boolean
   onPhase: (p: Phase | 'auto') => void
   onSeason: (s: Season | 'auto') => void
+  onPov: (p: PovMode) => void
+  onGear: (g: Gear) => void
   onTimeSlider: (v: number) => void
   onRainOverride: (v: number) => void
   onFogOverride: (v: number) => void
@@ -100,7 +122,7 @@ export function HudPanel({
   return (
     <aside
       aria-label="Trip dashboard"
-      className="glass absolute right-[9%] top-[calc(9%+3.25rem)] z-30 max-h-[calc(100dvh-11rem)] w-[min(16.5rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl p-2.5 text-white [scrollbar-width:none] max-md:right-3 max-md:top-[calc(9%+0.5rem)] max-md:w-auto"
+      className="glass absolute right-[9%] top-[calc(9%+3.25rem)] z-30 max-h-[calc(100dvh-11rem)] w-[min(16.5rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl p-2.5 text-white [scrollbar-width:none] max-md:right-2 max-md:top-[calc(9%+0.4rem)] max-md:w-auto"
     >
       <p className="mb-1.5 text-center text-xs font-bold leading-tight lg:hidden">
         Safar Lamba Hai... <span className="text-marigold">Music Saath Hai!</span>
@@ -157,6 +179,48 @@ export function HudPanel({
       </div>
 
       <div id="hud-extra" className={`${open ? 'block' : 'hidden'} md:block`}>
+        {/* POV Camera Selector */}
+        <div className="mt-2 flex items-center gap-1" role="group" aria-label="Camera view">
+          <span className="flex w-11 items-center gap-0.5 text-[9px] font-bold uppercase tracking-wider text-white/60">
+            <Camera className="size-3" /> POV
+          </span>
+          {POV_MODES.map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => onPov(m)}
+              className={`flex-1 rounded-md px-1.5 py-1 text-[9px] font-bold transition-colors ${
+                pov === m ? 'bg-marigold text-black' : 'bg-white/10 text-white/80 hover:bg-white/20'
+              }`}
+            >
+              {POV_LABEL[m].replace(' POV', '').replace(' Cam', '')}
+            </button>
+          ))}
+        </div>
+
+        {/* Full Gearbox Selector */}
+        <div className="mt-1.5 flex items-center gap-1" role="group" aria-label="Gearbox">
+          <span className="w-11 text-[9px] font-bold uppercase tracking-wider text-white/60">Gear</span>
+          <div className="grid flex-1 grid-cols-7 gap-0.5">
+            {GEARS.map((g) => (
+              <button
+                key={g}
+                type="button"
+                onClick={() => onGear(g)}
+                className={`rounded py-1 font-mono text-[10px] font-extrabold transition-colors ${
+                  gear === g
+                    ? g === 'R'
+                      ? 'bg-red-500 text-white'
+                      : 'bg-saffron text-black'
+                    : 'bg-white/10 text-white/80 hover:bg-white/20'
+                }`}
+              >
+                {g}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="mt-2 rounded-lg bg-black/40 p-1.5">
           <div className="flex items-center justify-between px-0.5 text-[9px] font-bold uppercase tracking-widest text-white/60">
             <span>Mini-Map • NH-19</span>

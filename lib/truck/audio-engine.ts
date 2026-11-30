@@ -40,17 +40,22 @@ export type MusicState = {
   currentTime: number
   duration: number
   statusText: string | null
+  adFreeRadio: boolean
 }
 
 class AudioEngine {
   private ctx: AudioContext | null = null
   private comp!: DynamicsCompressorNode
   private sfx!: GainNode
+  private radioGain!: GainNode
   private noise!: AudioBuffer
   private engineGain: GainNode | null = null
   private engineOsc: OscillatorNode[] = []
   private engineFilter: BiquadFilterNode | null = null
   private rainGain: GainNode | null = null
+  private revTimer: ReturnType<typeof setInterval> | null = null
+  private radioTimer: ReturnType<typeof setInterval> | null = null
+  private radioStep = 0
 
   private hornEl: HTMLAudioElement | null = null
   private koyalEl: HTMLAudioElement | null = null
@@ -70,6 +75,7 @@ class AudioEngine {
     currentTime: 0,
     duration: 0,
     statusText: null,
+    adFreeRadio: false,
   }
   private listeners = new Set<() => void>()
 
@@ -102,13 +108,14 @@ class AudioEngine {
           onReady: () => {
             this.ytReady = true
             this.ytPlayer?.setVolume(Math.round(this.state.volume * 100))
-            if (this.ytPendingIndex !== null) {
+            if (this.ytPendingIndex !== null && !this.state.adFreeRadio) {
               const idx = this.ytPendingIndex
               this.ytPendingIndex = null
               this.loadTrack(idx)
             }
           },
           onError: () => {
+            if (this.state.adFreeRadio) return
             this.emit({ statusText: 'Skipping blocked song…' })
             window.setTimeout(() => {
               this.emit({ statusText: null })
@@ -116,6 +123,7 @@ class AudioEngine {
             }, 900)
           },
           onStateChange: (e) => {
+            if (this.state.adFreeRadio) return
             const YTState = window.YT?.PlayerState
             if (!YTState) return
             const playing = e.data === YTState.PLAYING
@@ -162,13 +170,76 @@ class AudioEngine {
     }
   }
 
+  /** 100% Ad-Free built-in Desi Highway Lo-Fi Radio */
+  toggleAdFreeRadio() {
+    const next = !this.state.adFreeRadio
+    if (next) {
+      if (this.ytReady && this.ytPlayer) this.ytPlayer.pauseVideo()
+      this.stopProgressTimer()
+      this.emit({ adFreeRadio: true, statusText: 'Ad-Free Desi Lo-Fi FM', playing: true })
+      this.startAdFreeRadio()
+    } else {
+      this.stopAdFreeRadio()
+      this.emit({ adFreeRadio: false, statusText: null, playing: false })
+    }
+  }
+
+  private startAdFreeRadio() {
+    const ctx = this.ensure()
+    if (!ctx) return
+    this.stopAdFreeRadio()
+    const scale = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25]
+    this.radioTimer = setInterval(() => {
+      if (!this.ctx || !this.radioGain) return
+      const t = this.ctx.currentTime + 0.02
+      const note = scale[(this.radioStep * 3 + (this.radioStep % 4)) % scale.length]
+      const o = this.ctx.createOscillator()
+      const g = this.ctx.createGain()
+      o.type = 'triangle'
+      o.frequency.setValueAtTime(note, t)
+      g.gain.setValueAtTime(0.001, t)
+      g.gain.linearRampToValueAtTime(0.14 * this.state.volume, t + 0.05)
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.55)
+      o.connect(g)
+      g.connect(this.radioGain)
+      o.start(t)
+      o.stop(t + 0.6)
+
+      if (this.radioStep % 2 === 0) {
+        const kick = this.ctx.createOscillator()
+        const kg = this.ctx.createGain()
+        kick.frequency.setValueAtTime(110, t)
+        kick.frequency.exponentialRampToValueAtTime(42, t + 0.14)
+        kg.gain.setValueAtTime(0.24 * this.state.volume, t)
+        kg.gain.exponentialRampToValueAtTime(0.001, t + 0.18)
+        kick.connect(kg)
+        kg.connect(this.radioGain)
+        kick.start(t)
+        kick.stop(t + 0.2)
+      }
+      this.radioStep++
+    }, 360)
+  }
+
+  private stopAdFreeRadio() {
+    if (this.radioTimer) {
+      clearInterval(this.radioTimer)
+      this.radioTimer = null
+    }
+  }
+
   setVolume(v: number) {
     const vol = Math.max(0, Math.min(1, v))
     if (this.ytReady && this.ytPlayer) this.ytPlayer.setVolume(Math.round(vol * 100))
+    if (this.ctx && this.radioGain) this.radioGain.gain.setTargetAtTime(vol, this.ctx.currentTime, 0.05)
     this.emit({ volume: vol })
   }
 
   loadTrack(index: number) {
+    if (this.state.adFreeRadio) {
+      this.stopAdFreeRadio()
+      this.emit({ adFreeRadio: false })
+    }
     this.initYouTube()
     const nextIdx = ((index % TRACKS.length) + TRACKS.length) % TRACKS.length
     this.emit({
@@ -187,6 +258,11 @@ class AudioEngine {
   }
 
   play() {
+    if (this.state.adFreeRadio) {
+      this.startAdFreeRadio()
+      this.emit({ playing: true })
+      return
+    }
     this.initYouTube()
     const idx = this.state.trackIndex ?? 0
     if (!this.ytReady || !this.ytPlayer) {
@@ -201,6 +277,11 @@ class AudioEngine {
   }
 
   pause() {
+    if (this.state.adFreeRadio) {
+      this.stopAdFreeRadio()
+      this.emit({ playing: false })
+      return
+    }
     if (this.ytReady && this.ytPlayer) this.ytPlayer.pauseVideo()
   }
 
@@ -218,7 +299,7 @@ class AudioEngine {
   }
 
   seek(fraction: number) {
-    if (!this.ytReady || !this.ytPlayer) return
+    if (this.state.adFreeRadio || !this.ytReady || !this.ytPlayer) return
     const f = Math.min(1, Math.max(0, fraction))
     const dur = this.ytPlayer.getDuration() || this.state.duration
     if (!dur) return
@@ -247,6 +328,10 @@ class AudioEngine {
       this.sfx.gain.value = 0.85
       this.sfx.connect(this.comp)
 
+      this.radioGain = ctx.createGain()
+      this.radioGain.gain.value = this.state.volume
+      this.radioGain.connect(this.comp)
+
       const len = ctx.sampleRate
       this.noise = ctx.createBuffer(1, len, ctx.sampleRate)
       const nd = this.noise.getChannelData(0)
@@ -256,6 +341,7 @@ class AudioEngine {
     return this.ctx
   }
 
+  /** Relative path for GitHub Pages compatibility */
   horn() {
     if (typeof window === 'undefined') return
     if (!this.hornEl) {
@@ -285,110 +371,160 @@ class AudioEngine {
     }
   }
 
+  /** Classic Indian truck reverse beep */
+  setReverseBeep(on: boolean) {
+    if (on && !this.revTimer) {
+      const beep = () => {
+        const ctx = this.ctx
+        if (!ctx) return
+        const t = ctx.currentTime + 0.01
+        const o = ctx.createOscillator()
+        const g = ctx.createGain()
+        o.type = 'square'
+        o.frequency.setValueAtTime(1180, t)
+        g.gain.setValueAtTime(0.08, t)
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.22)
+        o.connect(g)
+        g.connect(this.sfx)
+        o.start(t)
+        o.stop(t + 0.24)
+      }
+      beep()
+      this.revTimer = setInterval(beep, 650)
+    } else if (!on && this.revTimer) {
+      clearInterval(this.revTimer)
+      this.revTimer = null
+    }
+  }
+
+  /** Dynamic clapping sound for Ayush that scales in volume & sharpness with proximity */
+  playClap(intensity: number) {
+    const ctx = this.ctx
+    if (!ctx || !this.noise) return
+    const t = ctx.currentTime + 0.01
+    const src = ctx.createBufferSource()
+    src.buffer = this.noise
+    const bp = ctx.createBiquadFilter()
+    bp.type = 'bandpass'
+    bp.frequency.value = 1200 + intensity * 600
+    bp.Q.value = 2.2
+    const g = ctx.createGain()
+    const vol = Math.min(0.65, 0.1 + intensity * 0.55)
+    g.gain.setValueAtTime(vol, t)
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.09)
+    src.connect(bp)
+    bp.connect(g)
+    g.connect(this.sfx)
+    src.start(t)
+    src.stop(t + 0.1)
+  }
+
+  /** Longer, scarier Indian Ghost Lore horror audio */
   playGhostScare(ghostId: GhostLore['id']) {
     const ctx = this.ensure()
     if (!ctx) return
     const t = ctx.currentTime + 0.02
 
+    // Heavy horror boom + dissonant drone
     const sub = ctx.createOscillator()
     const subG = ctx.createGain()
     sub.type = 'sawtooth'
-    sub.frequency.setValueAtTime(110, t)
-    sub.frequency.exponentialRampToValueAtTime(28, t + 1.2)
-    subG.gain.setValueAtTime(0.45, t)
-    subG.gain.exponentialRampToValueAtTime(0.0001, t + 1.4)
+    sub.frequency.setValueAtTime(135, t)
+    sub.frequency.exponentialRampToValueAtTime(24, t + 2.6)
+    subG.gain.setValueAtTime(0.55, t)
+    subG.gain.exponentialRampToValueAtTime(0.0001, t + 2.8)
     sub.connect(subG)
     subG.connect(this.sfx)
     sub.start(t)
-    sub.stop(t + 1.45)
+    sub.stop(t + 2.9)
 
     if (ghostId === 'chudail') {
-      for (let i = 0; i < 12; i++) {
-        const bt = t + i * 0.09
+      for (let i = 0; i < 18; i++) {
+        const bt = t + i * 0.11
         const o = ctx.createOscillator()
         const g = ctx.createGain()
         o.type = 'triangle'
-        o.frequency.setValueAtTime(3400 + (i % 4) * 520, bt)
-        g.gain.setValueAtTime(0.09, bt)
-        g.gain.exponentialRampToValueAtTime(0.0001, bt + 0.14)
+        o.frequency.setValueAtTime(3200 + (i % 5) * 480, bt)
+        g.gain.setValueAtTime(0.11, bt)
+        g.gain.exponentialRampToValueAtTime(0.0001, bt + 0.16)
         o.connect(g)
         g.connect(this.sfx)
         o.start(bt)
-        o.stop(bt + 0.16)
+        o.stop(bt + 0.18)
       }
       const shriek = ctx.createOscillator()
       const sg = ctx.createGain()
       shriek.type = 'sawtooth'
-      shriek.frequency.setValueAtTime(980, t + 0.1)
-      shriek.frequency.exponentialRampToValueAtTime(1750, t + 0.55)
-      shriek.frequency.exponentialRampToValueAtTime(620, t + 1.2)
+      shriek.frequency.setValueAtTime(880, t + 0.1)
+      shriek.frequency.exponentialRampToValueAtTime(2100, t + 0.7)
+      shriek.frequency.exponentialRampToValueAtTime(520, t + 2.8)
       sg.gain.setValueAtTime(0.0001, t + 0.1)
-      sg.gain.linearRampToValueAtTime(0.22, t + 0.22)
-      sg.gain.exponentialRampToValueAtTime(0.0001, t + 1.3)
+      sg.gain.linearRampToValueAtTime(0.32, t + 0.25)
+      sg.gain.exponentialRampToValueAtTime(0.0001, t + 2.9)
       shriek.connect(sg)
       sg.connect(this.sfx)
       shriek.start(t + 0.1)
-      shriek.stop(t + 1.35)
+      shriek.stop(t + 3.0)
     } else if (ghostId === 'daayan') {
-      for (let i = 0; i < 6; i++) {
-        const ct = t + i * 0.16
+      for (let i = 0; i < 10; i++) {
+        const ct = t + i * 0.22
         const o = ctx.createOscillator()
         const g = ctx.createGain()
         o.type = 'sawtooth'
-        o.frequency.setValueAtTime(680 - i * 45, ct)
-        o.frequency.exponentialRampToValueAtTime(340, ct + 0.13)
-        g.gain.setValueAtTime(0.18, ct)
-        g.gain.exponentialRampToValueAtTime(0.0001, ct + 0.14)
+        o.frequency.setValueAtTime(760 - i * 38, ct)
+        o.frequency.exponentialRampToValueAtTime(290, ct + 0.18)
+        g.gain.setValueAtTime(0.24, ct)
+        g.gain.exponentialRampToValueAtTime(0.0001, ct + 0.2)
         o.connect(g)
         g.connect(this.sfx)
         o.start(ct)
-        o.stop(ct + 0.15)
+        o.stop(ct + 0.21)
       }
     } else if (ghostId === 'stree') {
-      for (let i = 0; i < 3; i++) {
-        const kt = t + i * 0.24
+      for (let i = 0; i < 4; i++) {
+        const kt = t + i * 0.28
         const o = ctx.createOscillator()
         const g = ctx.createGain()
         o.type = 'triangle'
-        o.frequency.setValueAtTime(240, kt)
-        o.frequency.exponentialRampToValueAtTime(75, kt + 0.08)
-        g.gain.setValueAtTime(0.5, kt)
-        g.gain.exponentialRampToValueAtTime(0.0001, kt + 0.1)
+        o.frequency.setValueAtTime(220, kt)
+        o.frequency.exponentialRampToValueAtTime(65, kt + 0.1)
+        g.gain.setValueAtTime(0.6, kt)
+        g.gain.exponentialRampToValueAtTime(0.0001, kt + 0.14)
         o.connect(g)
         g.connect(this.sfx)
         o.start(kt)
-        o.stop(kt + 0.12)
+        o.stop(kt + 0.16)
       }
       const flute = ctx.createOscillator()
       const fg = ctx.createGain()
       flute.type = 'sine'
-      flute.frequency.setValueAtTime(587, t + 0.5)
-      flute.frequency.linearRampToValueAtTime(554, t + 1.7)
-      fg.gain.setValueAtTime(0.0001, t + 0.5)
-      fg.gain.linearRampToValueAtTime(0.2, t + 0.7)
-      fg.gain.exponentialRampToValueAtTime(0.0001, t + 1.8)
+      flute.frequency.setValueAtTime(620, t + 0.7)
+      flute.frequency.linearRampToValueAtTime(510, t + 3.2)
+      fg.gain.setValueAtTime(0.0001, t + 0.7)
+      fg.gain.linearRampToValueAtTime(0.26, t + 1.0)
+      fg.gain.exponentialRampToValueAtTime(0.0001, t + 3.3)
       flute.connect(fg)
       fg.connect(this.sfx)
-      flute.start(t + 0.5)
-      flute.stop(t + 1.85)
+      flute.start(t + 0.7)
+      flute.stop(t + 3.4)
     } else {
       const src = ctx.createBufferSource()
       src.buffer = this.noise
       src.loop = true
       const bp = ctx.createBiquadFilter()
       bp.type = 'bandpass'
-      bp.Q.value = 6
-      bp.frequency.setValueAtTime(300, t)
-      bp.frequency.exponentialRampToValueAtTime(1100, t + 0.6)
-      bp.frequency.exponentialRampToValueAtTime(180, t + 1.6)
+      bp.Q.value = 5
+      bp.frequency.setValueAtTime(240, t)
+      bp.frequency.exponentialRampToValueAtTime(1400, t + 1.1)
+      bp.frequency.exponentialRampToValueAtTime(160, t + 3.1)
       const g = ctx.createGain()
-      g.gain.setValueAtTime(0.35, t)
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.65)
+      g.gain.setValueAtTime(0.45, t)
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 3.2)
       src.connect(bp)
       bp.connect(g)
       g.connect(this.sfx)
       src.start(t)
-      src.stop(t + 1.7)
+      src.stop(t + 3.3)
     }
   }
 

@@ -9,6 +9,7 @@ const SERVER: MusicState = {
   currentTime: 0,
   duration: 0,
   statusText: null,
+  adFreeRadio: false,
 }
 
 export function useMusic() {
