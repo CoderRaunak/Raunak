@@ -1070,7 +1070,7 @@ export class DriveEngine {
         }
         case 10: {
           const v = this.vehicles[o.a]
-          this.drawVehicle(ctx, v, s)
+          this.drawVehicle(ctx, v, s, night)
           const isFront = v.v < 0
           const ly = isFront ? -1.0 : -1.15
           const spread = v.kind === 'car' || v.kind === 'ocar' ? 0.75 : v.kind === 'auto' ? 0.5 : 1.0
@@ -2019,28 +2019,66 @@ export class DriveEngine {
     }
   }
 
-  private drawVehicle(ctx: CanvasRenderingContext2D, v: Vehicle, s: number) {
-    const detail = s > 5
-    // True 3D perspective extrusion offset based on horizontal camera angle
-    const dxCam = this.camX - v.x
-    const sideShift = clamp(dxCam * 0.14, -0.75, 0.75)
-    const depthY = -0.28
+  private shadeHex(hex: string, factor: number): string {
+    const clean = hex.replace('#', '')
+    const num = parseInt(clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean, 16)
+    if (Number.isNaN(num)) return hex
+    const r = clamp(Math.round(((num >> 16) & 255) * factor), 0, 255)
+    const g = clamp(Math.round(((num >> 8) & 255) * factor), 0, 255)
+    const b = clamp(Math.round((num & 255) * factor), 0, 255)
+    return `rgb(${r},${g},${b})`
+  }
 
-    // Grounded 3D ambient-occlusion shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.42)'
+  private drawVehicle(ctx: CanvasRenderingContext2D, v: Vehicle, s: number, night: number) {
+    const detail = s > 4.5
+    const hiDetail = s > 10
+    const dxCam = this.camX - v.x
+    const sideShift = clamp(dxCam * 0.14, -0.78, 0.78)
+    const depthY = -0.3
+    const bounce = Math.sin(this.frame * 0.34 + v.seed) * 0.028
+
+    // Soft multi-layered ground shadow directly under chassis
+    const isSmall = v.kind === 'car' || v.kind === 'ocar' || v.kind === 'auto'
+    const shW = v.kind === 'auto' ? 0.92 : isSmall ? 1.2 : 1.62
+    const shG = ctx.createRadialGradient(sideShift * 0.25, -0.02, 0.15, sideShift * 0.25, -0.02, shW)
+    shG.addColorStop(0, 'rgba(0,0,0,0.68)')
+    shG.addColorStop(0.65, 'rgba(0,0,0,0.34)')
+    shG.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.fillStyle = shG
     ctx.beginPath()
-    ctx.ellipse(sideShift * 0.35, -0.05, v.kind === 'car' || v.kind === 'ocar' ? 1.15 : 1.5, 0.24, 0, 0, Math.PI * 2)
+    ctx.ellipse(sideShift * 0.25, -0.02, shW, 0.28, 0, 0, Math.PI * 2)
     ctx.fill()
 
-    const draw3DBox = (x: number, y: number, w: number, h: number, frontCol: string, sideCol: string, roofCol: string) => {
+    ctx.save()
+    ctx.translate(0, bounce)
+
+    const lightCol = this.shadeHex(v.color, 1.18)
+    const midCol = v.color
+    const darkCol = this.shadeHex(v.color, 0.56)
+    const deepCol = this.shadeHex(v.color, 0.36)
+
+    const draw3DBox = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      frontTop: string,
+      frontBot: string,
+      sideCol: string,
+      roofCol: string,
+      radius = 0.08,
+    ) => {
       // 3D Extruded Side Wall
-      if (Math.abs(sideShift) > 0.04) {
+      if (Math.abs(sideShift) > 0.03) {
         const sx = sideShift > 0 ? x + w : x
-        ctx.fillStyle = sideCol
+        const sg = ctx.createLinearGradient(sx, y, sx + sideShift, y + h)
+        sg.addColorStop(0, sideCol)
+        sg.addColorStop(1, this.shadeHex(sideCol, 0.65))
+        ctx.fillStyle = sg
         ctx.beginPath()
-        ctx.moveTo(sx, y)
+        ctx.moveTo(sx, y + radius * 0.5)
         ctx.lineTo(sx + sideShift, y + depthY)
-        ctx.lineTo(sx + sideShift, y + h + depthY * 0.5)
+        ctx.lineTo(sx + sideShift, y + h + depthY * 0.45)
         ctx.lineTo(sx, y + h)
         ctx.closePath()
         ctx.fill()
@@ -2048,137 +2086,557 @@ export class DriveEngine {
       // 3D Extruded Roof Plane
       ctx.fillStyle = roofCol
       ctx.beginPath()
-      ctx.moveTo(x, y)
-      ctx.lineTo(x + w, y)
+      ctx.moveTo(x + radius * 0.4, y)
+      ctx.lineTo(x + w - radius * 0.4, y)
       ctx.lineTo(x + w + sideShift, y + depthY)
       ctx.lineTo(x + sideShift, y + depthY)
       ctx.closePath()
       ctx.fill()
-      // Front/Rear Face with 3D metallic lighting gradient
-      const g = ctx.createLinearGradient(x, y, x + w, y + h)
-      g.addColorStop(0, frontCol)
+      // Metallic Front/Rear Face with subtle panel bevel
+      const g = ctx.createLinearGradient(x, y, x, y + h)
+      g.addColorStop(0, frontTop)
+      g.addColorStop(0.55, frontBot)
       g.addColorStop(1, sideCol)
       ctx.fillStyle = g
-      ctx.fillRect(x, y, w, h)
-      ctx.strokeStyle = 'rgba(255,255,255,0.16)'
+      ctx.beginPath()
+      ctx.roundRect(x, y, w, h, radius)
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)'
+      ctx.lineWidth = 0.035
+      ctx.stroke()
+    }
+
+    const drawWheel = (x: number, w: number, h: number, dual = false) => {
+      const wg = ctx.createLinearGradient(x, 0, x + w, 0)
+      wg.addColorStop(0, '#09090b')
+      wg.addColorStop(0.45, '#2b2b33')
+      wg.addColorStop(1, '#09090b')
+      ctx.fillStyle = wg
+      ctx.beginPath()
+      ctx.roundRect(x, -h, w, h, 0.06)
+      ctx.fill()
+      if (dual) {
+        ctx.fillStyle = '#050507'
+        ctx.fillRect(x + w * 0.47, -h, w * 0.06, h)
+      }
+    }
+
+    const drawGlass = (x: number, y: number, w: number, h: number, radius = 0.08) => {
+      const gg = ctx.createLinearGradient(x, y, x + w, y + h)
+      gg.addColorStop(0, night > 0.4 ? '#0f172a' : '#2c4c6e')
+      gg.addColorStop(0.45, night > 0.4 ? '#1e293b' : '#4a759e')
+      gg.addColorStop(1, '#0c1522')
+      ctx.fillStyle = gg
+      ctx.beginPath()
+      ctx.roundRect(x, y, w, h, radius)
+      ctx.fill()
+      // Diagonal sky specular glare
+      ctx.fillStyle = `rgba(255,255,255,${night > 0.4 ? 0.14 : 0.26})`
+      ctx.beginPath()
+      ctx.moveTo(x + w * 0.12, y + 0.03)
+      ctx.lineTo(x + w * 0.34, y + 0.03)
+      ctx.lineTo(x + w * 0.18, y + h - 0.03)
+      ctx.lineTo(x + w * 0.04, y + h - 0.03)
+      ctx.closePath()
+      ctx.fill()
+      ctx.strokeStyle = '#0b0e14'
       ctx.lineWidth = 0.04
       ctx.strokeRect(x, y, w, h)
     }
 
-    ctx.fillStyle = '#111114'
     if (v.kind === 'truck') {
-      ctx.fillRect(-1.22, -0.85, 0.48, 0.85)
-      ctx.fillRect(0.74, -0.85, 0.48, 0.85)
-      draw3DBox(-1.28, -3.6, 2.56, 2.75, v.color, '#3b1518', v.color2)
-      ctx.fillStyle = '#ffc93c'
-      ctx.fillRect(-1.28, -3.28, 2.56, 0.1)
-      ctx.fillStyle = '#232328'
-      ctx.fillRect(-1.34, -1.0, 2.68, 0.24)
-      // Glowing 3D tail-lights
-      ctx.fillStyle = '#ff2a1f'
-      ctx.fillRect(-1.16, -1.32, 0.3, 0.2)
-      ctx.fillRect(0.86, -1.32, 0.3, 0.2)
-      ctx.fillStyle = 'rgba(255,40,30,0.35)'
+      // Same-lane Indian Desi Cargo Truck (Rear View)
+      // Underbody axle & differential
+      ctx.fillStyle = '#18181b'
+      ctx.fillRect(-1.12, -0.58, 2.24, 0.18)
       ctx.beginPath()
-      ctx.arc(-1.01, -1.22, 0.32, 0, Math.PI * 2)
-      ctx.arc(1.01, -1.22, 0.32, 0, Math.PI * 2)
+      ctx.arc(0, -0.48, 0.2, 0, Math.PI * 2)
       ctx.fill()
+      drawWheel(-1.26, 0.52, 0.88, true)
+      drawWheel(0.74, 0.52, 0.88, true)
+
+      // 3D Arched Blue Tarpaulin Roof
+      const tarpCol = '#1e3a8a'
+      ctx.fillStyle = tarpCol
+      ctx.beginPath()
+      ctx.moveTo(-1.3, -3.56)
+      ctx.quadraticCurveTo(0, -4.08, 1.3, -3.56)
+      ctx.lineTo(1.3 + sideShift, -3.56 + depthY)
+      ctx.quadraticCurveTo(sideShift, -4.08 + depthY, -1.3 + sideShift, -3.56 + depthY)
+      ctx.closePath()
+      ctx.fill()
+
+      // Main 3D Cargo Box
+      draw3DBox(-1.3, -3.58, 2.6, 2.68, lightCol, midCol, darkCol, v.color2, 0.06)
+
+      // Side-wall horizontal plank stripe if side is visible
+      if (Math.abs(sideShift) > 0.08) {
+        const sx = sideShift > 0 ? 1.3 : -1.3
+        ctx.strokeStyle = '#ffc93c'
+        ctx.lineWidth = 0.07
+        ctx.beginPath()
+        ctx.moveTo(sx, -2.2)
+        ctx.lineTo(sx + sideShift, -2.2 + depthY * 0.7)
+        ctx.stroke()
+      }
+
+      // Top decorative crown & colorful border frame
+      ctx.fillStyle = v.color2
+      ctx.fillRect(-1.3, -3.58, 2.6, 0.34)
+      ctx.fillStyle = '#ffc93c'
+      ctx.fillRect(-1.3, -3.25, 2.6, 0.08)
+      ctx.strokeStyle = '#ffc93c'
+      ctx.lineWidth = 0.06
+      ctx.strokeRect(-1.18, -3.12, 2.36, 1.98)
+      ctx.strokeStyle = '#10a39a'
+      ctx.lineWidth = 0.035
+      ctx.strokeRect(-1.1, -3.04, 2.2, 1.82)
+
+      // Wooden cargo door vertical seam lines
+      ctx.strokeStyle = 'rgba(0,0,0,0.22)'
+      ctx.lineWidth = 0.03
+      for (const gx of [-0.55, 0, 0.55]) {
+        ctx.beginPath()
+        ctx.moveTo(gx, -3.04)
+        ctx.lineTo(gx, -1.2)
+        ctx.stroke()
+      }
+
+      // Steel Rear Bumper + Red/White Chevron Reflective Tape
+      ctx.fillStyle = '#232329'
+      ctx.fillRect(-1.36, -1.0, 2.72, 0.24)
+      for (let k = 0; k < 8; k++) {
+        ctx.fillStyle = k % 2 === 0 ? '#ef4444' : '#f8fafc'
+        ctx.fillRect(-1.26 + k * 0.32, -0.92, 0.24, 0.08)
+      }
+
+      // Mudflaps with yellow reflector strips
+      ctx.fillStyle = '#111114'
+      ctx.fillRect(-1.24, -0.76, 0.48, 0.32)
+      ctx.fillRect(0.76, -0.76, 0.48, 0.32)
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(-1.18, -0.52, 0.36, 0.05)
+      ctx.fillRect(0.82, -0.52, 0.36, 0.05)
+
+      // Classic hanging black shoe (Nazar Battu)
+      ctx.strokeStyle = '#52525b'
+      ctx.lineWidth = 0.03
+      ctx.beginPath()
+      ctx.moveTo(0, -0.76)
+      ctx.lineTo(0, -0.52)
+      ctx.stroke()
+      ctx.fillStyle = '#111114'
+      ctx.beginPath()
+      ctx.ellipse(0, -0.45, 0.09, 0.14, 0.15, 0, Math.PI * 2)
+      ctx.fill()
+
+      // Multi-lens Tail Lights (Red Brake + Amber Indicator) + Glow
+      for (const lx of [-1.18, 0.84]) {
+        ctx.fillStyle = '#18181b'
+        ctx.fillRect(lx - 0.03, -1.32, 0.4, 0.22)
+        ctx.fillStyle = '#ff2424'
+        ctx.fillRect(lx, -1.29, 0.22, 0.16)
+        ctx.fillStyle = '#f59e0b'
+        ctx.fillRect(lx + 0.23, -1.29, 0.11, 0.16)
+      }
+      ctx.fillStyle = `rgba(255,36,36,${0.25 + night * 0.35})`
+      ctx.beginPath()
+      ctx.arc(-1.05, -1.21, 0.3, 0, Math.PI * 2)
+      ctx.arc(0.97, -1.21, 0.3, 0, Math.PI * 2)
+      ctx.fill()
+
+      // Yellow Commercial Number Plate
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(-0.42, -1.28, 0.84, 0.22)
+      ctx.strokeStyle = '#18181b'
+      ctx.lineWidth = 0.025
+      ctx.strokeRect(-0.42, -1.28, 0.84, 0.22)
+
       if (detail) {
-        ctx.fillStyle = '#fff'
+        ctx.fillStyle = '#fef08a'
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
-        textM(ctx, 'HORN OK PLEASE', 0, -2.25, 0.3, s)
-        ctx.fillStyle = '#ffe9a8'
-        textM(ctx, 'USE DIPPER AT NIGHT', 0, -1.75, 0.17, s)
+        textM(ctx, 'HORN OK PLEASE', 0, -2.35, 0.29, s)
+        ctx.fillStyle = '#ffffff'
+        textM(ctx, 'USE DIPPER AT NIGHT', 0, -1.82, 0.16, s)
+        if (hiDetail) {
+          ctx.fillStyle = '#111114'
+          textM(ctx, 'BR 09 GD 4120', 0, -1.17, 0.11, s)
+        }
       }
     } else if (v.kind === 'car') {
-      ctx.fillRect(-0.88, -0.42, 0.36, 0.42)
-      ctx.fillRect(0.52, -0.42, 0.36, 0.42)
-      draw3DBox(-0.92, -1.16, 1.84, 0.82, v.color, '#27272f', '#d4d4d8')
-      // 3D Cabin Greenhouse
-      ctx.fillStyle = v.color
+      // Same-lane Modern Indian Car/SUV (Rear View)
+      drawWheel(-0.92, 0.36, 0.46)
+      drawWheel(0.56, 0.36, 0.46)
+
+      // Side mirrors protruding left & right
+      ctx.fillStyle = darkCol
       ctx.beginPath()
-      ctx.moveTo(-0.74, -1.16)
+      ctx.roundRect(-1.08, -1.24, 0.18, 0.11, 0.04)
+      ctx.roundRect(0.9, -1.24, 0.18, 0.11, 0.04)
+      ctx.fill()
+
+      // Lower sculpted body
+      draw3DBox(-0.96, -1.14, 1.92, 0.78, lightCol, midCol, darkCol, lightCol, 0.12)
+
+      // 3D Tapered Cabin Greenhouse + Roof
+      const roofShift = sideShift * 0.75
+      if (Math.abs(roofShift) > 0.04) {
+        ctx.fillStyle = deepCol
+        ctx.beginPath()
+        if (roofShift > 0) {
+          ctx.moveTo(0.76, -1.14)
+          ctx.lineTo(0.56, -1.62)
+          ctx.lineTo(0.56 + roofShift, -1.62 + depthY * 0.65)
+          ctx.lineTo(0.76 + roofShift, -1.14 + depthY * 0.65)
+        } else {
+          ctx.moveTo(-0.76, -1.14)
+          ctx.lineTo(-0.56, -1.62)
+          ctx.lineTo(-0.56 + roofShift, -1.62 + depthY * 0.65)
+          ctx.lineTo(-0.76 + roofShift, -1.14 + depthY * 0.65)
+        }
+        ctx.closePath()
+        ctx.fill()
+      }
+      ctx.fillStyle = lightCol
+      ctx.beginPath()
+      ctx.moveTo(-0.56, -1.62)
+      ctx.lineTo(0.56, -1.62)
+      ctx.lineTo(0.56 + roofShift, -1.62 + depthY * 0.65)
+      ctx.lineTo(-0.56 + roofShift, -1.62 + depthY * 0.65)
+      ctx.closePath()
+      ctx.fill()
+
+      // Rear pillars & cabin frame
+      const cabG = ctx.createLinearGradient(0, -1.62, 0, -1.14)
+      cabG.addColorStop(0, lightCol)
+      cabG.addColorStop(1, midCol)
+      ctx.fillStyle = cabG
+      ctx.beginPath()
+      ctx.moveTo(-0.78, -1.14)
+      ctx.lineTo(-0.56, -1.62)
+      ctx.lineTo(0.56, -1.62)
+      ctx.lineTo(0.78, -1.14)
+      ctx.closePath()
+      ctx.fill()
+
+      // Glossy Rear Windshield + Roof Spoiler + Third Brake Light
+      drawGlass(-0.6, -1.54, 1.2, 0.36, 0.06)
+      ctx.fillStyle = '#ff2424'
+      ctx.fillRect(-0.18, -1.58, 0.36, 0.04)
+      // Rear wiper blade
+      ctx.strokeStyle = '#111114'
+      ctx.lineWidth = 0.03
+      ctx.beginPath()
+      ctx.moveTo(0, -1.18)
+      ctx.lineTo(0.24, -1.32)
+      ctx.stroke()
+
+      // Wrap-around LED Tail Lights + Chrome Trunk Strip
+      ctx.fillStyle = '#e4e4e7'
+      ctx.fillRect(-0.52, -1.03, 1.04, 0.04)
+      ctx.fillStyle = '#ff1e24'
+      ctx.beginPath()
+      ctx.roundRect(-0.92, -1.08, 0.36, 0.16, 0.04)
+      ctx.roundRect(0.56, -1.08, 0.36, 0.16, 0.04)
+      ctx.fill()
+      ctx.fillStyle = '#fde047'
+      ctx.fillRect(-0.88, -0.96, 0.12, 0.04)
+      ctx.fillRect(0.76, -0.96, 0.12, 0.04)
+
+      // Black Rear Diffuser, Exhausts & White Number Plate
+      ctx.fillStyle = '#18181b'
+      ctx.beginPath()
+      ctx.roundRect(-0.88, -0.52, 1.76, 0.17, 0.05)
+      ctx.fill()
+      ctx.fillStyle = '#a1a1aa'
+      ctx.beginPath()
+      ctx.arc(-0.62, -0.42, 0.055, 0, Math.PI * 2)
+      ctx.arc(0.62, -0.42, 0.055, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#f8fafc'
+      ctx.fillRect(-0.3, -0.84, 0.6, 0.16)
+      ctx.strokeStyle = '#27272a'
+      ctx.lineWidth = 0.02
+      ctx.strokeRect(-0.3, -0.84, 0.6, 0.16)
+    } else if (v.kind === 'auto') {
+      // Iconic Indian Yellow & Green Auto-Rickshaw (Rear View)
+      drawWheel(-0.64, 0.25, 0.38)
+      drawWheel(0.39, 0.25, 0.38)
+      // Lower Yellow Body & Green Belt
+      draw3DBox(-0.68, -1.06, 1.36, 0.72, '#fde047', '#eab308', '#ca8a04', '#166534', 0.1)
+      ctx.fillStyle = '#15803d'
+      ctx.fillRect(-0.68, -1.2, 1.36, 0.22)
+      // Rounded Black Canvas Canopy Roof + Stitched Ribs + Rear Window
+      const cg = ctx.createLinearGradient(0, -2.05, 0, -1.16)
+      cg.addColorStop(0, '#27272a')
+      cg.addColorStop(1, '#09090b')
+      ctx.fillStyle = cg
+      ctx.beginPath()
+      ctx.moveTo(-0.68, -1.18)
+      ctx.quadraticCurveTo(-0.68, -2.02, 0, -2.04)
+      ctx.quadraticCurveTo(0.68, -2.02, 0.68, -1.18)
+      ctx.closePath()
+      ctx.fill()
+      // Rear vinyl window cutout
+      drawGlass(-0.34, -1.68, 0.68, 0.34, 0.05)
+      // Engine louvres, chrome grab bar, lights & yellow plate
+      ctx.fillStyle = '#18181b'
+      for (let k = 0; k < 4; k++) ctx.fillRect(-0.24, -0.82 + k * 0.08, 0.48, 0.03)
+      ctx.fillStyle = '#ff2424'
+      ctx.beginPath()
+      ctx.roundRect(-0.62, -0.74, 0.18, 0.13, 0.03)
+      ctx.roundRect(0.44, -0.74, 0.18, 0.13, 0.03)
+      ctx.fill()
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(-0.26, -0.5, 0.52, 0.14)
+      ctx.strokeStyle = '#111'
+      ctx.lineWidth = 0.02
+      ctx.strokeRect(-0.26, -0.5, 0.52, 0.14)
+    } else if (v.kind === 'otruck') {
+      // Oncoming Indian Highway Truck (Front View)
+      drawWheel(-1.24, 0.48, 0.82)
+      drawWheel(0.76, 0.48, 0.82)
+
+      // Protruding Truck Side Mirrors on brackets
+      ctx.strokeStyle = '#52525b'
+      ctx.lineWidth = 0.05
+      ctx.beginPath()
+      ctx.moveTo(-1.28, -2.75)
+      ctx.lineTo(-1.52, -2.75)
+      ctx.moveTo(1.28, -2.75)
+      ctx.lineTo(1.52, -2.75)
+      ctx.stroke()
+      ctx.fillStyle = '#18181b'
+      ctx.beginPath()
+      ctx.roundRect(-1.6, -2.98, 0.14, 0.48, 0.04)
+      ctx.roundRect(1.46, -2.98, 0.14, 0.48, 0.04)
+      ctx.fill()
+
+      // Main 3D Cabin Body
+      draw3DBox(-1.28, -3.28, 2.56, 2.48, lightCol, midCol, darkCol, v.color2, 0.09)
+
+      // Decorated Indian Crown / Luggage Carrier above cabin
+      const crownG = ctx.createLinearGradient(0, -4.15, 0, -3.28)
+      crownG.addColorStop(0, this.shadeHex(v.color2, 1.15))
+      crownG.addColorStop(1, this.shadeHex(v.color2, 0.65))
+      ctx.fillStyle = crownG
+      ctx.beginPath()
+      ctx.moveTo(-1.3, -3.28)
+      ctx.quadraticCurveTo(0, -4.2, 1.3, -3.28)
+      ctx.closePath()
+      ctx.fill()
+      ctx.fillStyle = '#ffc93c'
+      ctx.fillRect(-1.28, -3.32, 2.56, 0.09)
+      if (detail) {
+        ctx.fillStyle = '#fef08a'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        textM(ctx, 'ALL INDIA PERMIT', 0, -3.55, 0.2, s)
+      }
+
+      // Split Two-Pane Windshield + Center Pillar + Wipers
+      drawGlass(-1.12, -3.08, 1.06, 0.94, 0.05)
+      drawGlass(0.06, -3.08, 1.06, 0.94, 0.05)
+      ctx.strokeStyle = '#111114'
+      ctx.lineWidth = 0.04
+      ctx.beginPath()
+      ctx.moveTo(-0.55, -2.14)
+      ctx.lineTo(-0.92, -2.55)
+      ctx.moveTo(0.55, -2.14)
+      ctx.lineTo(0.18, -2.55)
+      ctx.stroke()
+
+      // Chrome Slatted Radiator Grille + Emblem
+      ctx.fillStyle = '#18181b'
+      ctx.beginPath()
+      ctx.roundRect(-0.84, -1.9, 1.68, 0.64, 0.06)
+      ctx.fill()
+      ctx.fillStyle = '#d4d4d8'
+      for (let k = 0; k < 5; k++) ctx.fillRect(-0.76, -1.82 + k * 0.115, 1.52, 0.045)
+      ctx.fillStyle = '#facc15'
+      ctx.beginPath()
+      ctx.ellipse(0, -1.58, 0.16, 0.1, 0, 0, Math.PI * 2)
+      ctx.fill()
+
+      // Heavy Steel Front Bumper + Safety Stripes + Number Plate
+      ctx.fillStyle = '#27272a'
+      ctx.fillRect(-1.35, -1.04, 2.7, 0.28)
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(-0.4, -0.98, 0.8, 0.17)
+
+      // Twin Halogen Headlights + Amber Indicators
+      for (const hx of [-1.02, 1.02]) {
+        ctx.fillStyle = '#18181b'
+        ctx.beginPath()
+        ctx.arc(hx, -1.32, 0.22, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillStyle = '#fff9db'
+        ctx.beginPath()
+        ctx.arc(hx, -1.32, 0.16, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.fillStyle = '#f59e0b'
+      ctx.fillRect(-1.22, -1.64, 0.22, 0.12)
+      ctx.fillRect(1.0, -1.64, 0.22, 0.12)
+    } else if (v.kind === 'bus') {
+      // Oncoming Highway AC Coach Bus (Front View)
+      drawWheel(-1.22, 0.46, 0.74)
+      drawWheel(0.76, 0.46, 0.74)
+
+      // Roof AC Pod
+      ctx.fillStyle = '#e5e7eb'
+      ctx.beginPath()
+      ctx.roundRect(-0.75, -3.65, 1.5, 0.28, 0.08)
+      ctx.fill()
+
+      // Long Coach Wing Mirrors
+      ctx.strokeStyle = '#27272a'
+      ctx.lineWidth = 0.05
+      ctx.beginPath()
+      ctx.moveTo(-1.34, -2.55)
+      ctx.lineTo(-1.58, -2.85)
+      ctx.moveTo(1.34, -2.55)
+      ctx.lineTo(1.58, -2.85)
+      ctx.stroke()
+      ctx.fillStyle = '#111114'
+      ctx.beginPath()
+      ctx.roundRect(-1.66, -3.0, 0.14, 0.4, 0.04)
+      ctx.roundRect(1.52, -3.0, 0.14, 0.4, 0.04)
+      ctx.fill()
+
+      // Main Sleek 3D Coach Body
+      draw3DBox(-1.34, -3.4, 2.68, 2.66, lightCol, midCol, darkCol, '#e5e7eb', 0.14)
+
+      // Illuminated Side Passenger Windows on 3D Extruded Side Wall!
+      if (Math.abs(sideShift) > 0.08) {
+        const sx = sideShift > 0 ? 1.34 : -1.34
+        ctx.fillStyle = night > 0.3 ? 'rgba(254, 240, 138, 0.75)' : '#1e3247'
+        ctx.beginPath()
+        ctx.moveTo(sx, -2.85)
+        ctx.lineTo(sx + sideShift * 0.9, -2.85 + depthY * 0.9)
+        ctx.lineTo(sx + sideShift * 0.9, -1.85 + depthY * 0.7)
+        ctx.lineTo(sx, -1.85)
+        ctx.closePath()
+        ctx.fill()
+      }
+
+      // White Coach Livery Racing Stripe
+      ctx.fillStyle = '#f8fafc'
+      ctx.fillRect(-1.34, -1.62, 2.68, 0.22)
+      ctx.fillStyle = '#ffc93c'
+      ctx.fillRect(-1.34, -1.4, 2.68, 0.07)
+
+      // Panoramic Curved Windshield + Destination LED Board + Wipers
+      drawGlass(-1.18, -3.14, 2.36, 1.36, 0.09)
+      ctx.fillStyle = '#09090b'
+      ctx.fillRect(-0.88, -3.1, 1.76, 0.24)
+      if (detail) {
+        ctx.fillStyle = '#fb923c'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        textM(ctx, 'PATNA • VARANASI', 0, -2.98, 0.15, s)
+      }
+      ctx.strokeStyle = '#111114'
+      ctx.lineWidth = 0.035
+      ctx.beginPath()
+      ctx.moveTo(-0.4, -1.78)
+      ctx.lineTo(-0.95, -2.35)
+      ctx.moveTo(0.4, -1.78)
+      ctx.lineTo(0.95, -2.35)
+      ctx.stroke()
+
+      // Roof Marker Lights
+      ctx.fillStyle = '#ef4444'
+      ctx.beginPath()
+      ctx.arc(-1.12, -3.28, 0.06, 0, Math.PI * 2)
+      ctx.arc(1.12, -3.28, 0.06, 0, Math.PI * 2)
+      ctx.fill()
+
+      // Lower Front Grille, Bumper & Bright Dual Projector Headlights
+      ctx.fillStyle = '#18181b'
+      ctx.beginPath()
+      ctx.roundRect(-0.7, -1.24, 1.4, 0.34, 0.06)
+      ctx.fill()
+      ctx.fillStyle = '#fff9db'
+      ctx.beginPath()
+      ctx.roundRect(-1.2, -1.22, 0.38, 0.2, 0.05)
+      ctx.roundRect(0.82, -1.22, 0.38, 0.2, 0.05)
+      ctx.fill()
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(-0.34, -0.92, 0.68, 0.14)
+    } else {
+      // Oncoming Modern Indian Car/SUV (Front View)
+      drawWheel(-0.9, 0.36, 0.44)
+      drawWheel(0.54, 0.36, 0.44)
+
+      // Side Mirrors
+      ctx.fillStyle = darkCol
+      ctx.beginPath()
+      ctx.roundRect(-1.06, -1.2, 0.18, 0.1, 0.04)
+      ctx.roundRect(0.88, -1.2, 0.18, 0.1, 0.04)
+      ctx.fill()
+
+      // Sculpted Front Hood & Bumper
+      draw3DBox(-0.95, -1.12, 1.9, 0.78, lightCol, midCol, darkCol, lightCol, 0.12)
+
+      // 3D Tapered Front Cabin & Windshield
+      const roofShift = sideShift * 0.75
+      ctx.fillStyle = lightCol
+      ctx.beginPath()
+      ctx.moveTo(-0.54, -1.56)
+      ctx.lineTo(0.54, -1.56)
+      ctx.lineTo(0.54 + roofShift, -1.56 + depthY * 0.65)
+      ctx.lineTo(-0.54 + roofShift, -1.56 + depthY * 0.65)
+      ctx.closePath()
+      ctx.fill()
+
+      ctx.fillStyle = midCol
+      ctx.beginPath()
+      ctx.moveTo(-0.76, -1.12)
       ctx.lineTo(-0.54, -1.56)
       ctx.lineTo(0.54, -1.56)
-      ctx.lineTo(0.74, -1.16)
+      ctx.lineTo(0.76, -1.12)
       ctx.closePath()
       ctx.fill()
-      // Glossy rear glass with specular streak
-      ctx.fillStyle = '#182433'
+      drawGlass(-0.62, -1.48, 1.24, 0.34, 0.06)
+
+      // Chrome Front Grille + Badge + Lower Air Dam
+      ctx.fillStyle = '#18181b'
       ctx.beginPath()
-      ctx.moveTo(-0.62, -1.19)
-      ctx.lineTo(-0.46, -1.48)
-      ctx.lineTo(0.46, -1.48)
-      ctx.lineTo(0.62, -1.19)
-      ctx.closePath()
+      ctx.roundRect(-0.46, -0.96, 0.92, 0.24, 0.05)
       ctx.fill()
-      ctx.fillStyle = 'rgba(255,255,255,0.22)'
-      ctx.fillRect(-0.36, -1.44, 0.24, 0.22)
-      // Tail lights + glow
-      ctx.fillStyle = '#ff2a1f'
-      ctx.fillRect(-0.88, -1.04, 0.28, 0.14)
-      ctx.fillRect(0.6, -1.04, 0.28, 0.14)
+      ctx.strokeStyle = '#e4e4e7'
+      ctx.lineWidth = 0.03
+      ctx.stroke()
+      ctx.fillStyle = '#e4e4e7'
+      ctx.beginPath()
+      ctx.arc(0, -0.84, 0.07, 0, Math.PI * 2)
+      ctx.fill()
+
+      // Lower bumper air intake & white license plate
+      ctx.fillStyle = '#111114'
+      ctx.fillRect(-0.62, -0.62, 1.24, 0.16)
       ctx.fillStyle = '#f8fafc'
-      ctx.fillRect(-0.26, -0.74, 0.52, 0.15)
-    } else if (v.kind === 'auto') {
-      ctx.fillRect(-0.62, -0.36, 0.26, 0.36)
-      ctx.fillRect(0.36, -0.36, 0.26, 0.36)
-      draw3DBox(-0.66, -1.12, 1.32, 0.8, '#f2c230', '#165b30', '#1c1c20')
-      ctx.fillStyle = '#141418'
+      ctx.fillRect(-0.28, -0.6, 0.56, 0.13)
+
+      // Sleek Angular LED Headlights with Crisp DRL Strip + Fog Lamps
+      ctx.fillStyle = '#fff9db'
       ctx.beginPath()
-      ctx.moveTo(-0.66, -1.12)
-      ctx.quadraticCurveTo(0, -2.02, 0.66, -1.12)
+      ctx.roundRect(-0.9, -1.0, 0.36, 0.16, 0.04)
+      ctx.roundRect(0.54, -1.0, 0.36, 0.16, 0.04)
       ctx.fill()
-      ctx.fillStyle = '#ff2a1f'
-      ctx.fillRect(-0.56, -0.6, 0.16, 0.12)
-      ctx.fillRect(0.4, -0.6, 0.16, 0.12)
-    } else if (v.kind === 'otruck') {
-      ctx.fillRect(-1.2, -0.8, 0.45, 0.8)
-      ctx.fillRect(0.75, -0.8, 0.45, 0.8)
-      draw3DBox(-1.26, -3.25, 2.52, 2.48, v.color, '#2c1215', v.color2)
-      ctx.fillStyle = '#24425e'
-      ctx.fillRect(-1.08, -3.05, 2.16, 0.95)
-      ctx.fillStyle = 'rgba(255,255,255,0.28)'
-      ctx.fillRect(-1.0, -3.0, 0.62, 0.85)
-      ctx.fillStyle = '#d4d4d8'
-      ctx.fillRect(-0.74, -1.78, 1.48, 0.55)
-      ctx.fillStyle = '#fff6d6'
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(-0.88, -0.98, 0.32, 0.04)
+      ctx.fillRect(0.56, -0.98, 0.32, 0.04)
+      ctx.fillStyle = '#fef08a'
       ctx.beginPath()
-      ctx.arc(-1.0, -1.0, 0.18, 0, Math.PI * 2)
-      ctx.arc(1.0, -1.0, 0.18, 0, Math.PI * 2)
+      ctx.arc(-0.74, -0.58, 0.065, 0, Math.PI * 2)
+      ctx.arc(0.74, -0.58, 0.065, 0, Math.PI * 2)
       ctx.fill()
-    } else if (v.kind === 'bus') {
-      ctx.fillRect(-1.2, -0.7, 0.45, 0.7)
-      ctx.fillRect(0.75, -0.7, 0.45, 0.7)
-      draw3DBox(-1.32, -3.35, 2.64, 2.65, v.color, '#1f2937', '#e5e7eb')
-      ctx.fillStyle = '#f5f5f0'
-      ctx.fillRect(-1.32, -1.6, 2.64, 0.25)
-      ctx.fillStyle = '#1e3247'
-      ctx.fillRect(-1.16, -3.12, 2.32, 1.32)
-      ctx.fillStyle = '#ffc93c'
-      ctx.fillRect(-0.9, -3.3, 1.8, 0.2)
-      ctx.fillStyle = '#fff6d6'
-      ctx.beginPath()
-      ctx.arc(-1.0, -1.0, 0.17, 0, Math.PI * 2)
-      ctx.arc(1.0, -1.0, 0.17, 0, Math.PI * 2)
-      ctx.fill()
-    } else {
-      ctx.fillRect(-0.86, -0.4, 0.36, 0.4)
-      ctx.fillRect(0.5, -0.4, 0.36, 0.4)
-      draw3DBox(-0.92, -1.12, 1.84, 0.82, v.color, '#27272f', '#d4d4d8')
-      ctx.fillStyle = '#24374c'
-      ctx.beginPath()
-      ctx.moveTo(-0.62, -1.12)
-      ctx.lineTo(-0.46, -1.44)
-      ctx.lineTo(0.46, -1.44)
-      ctx.lineTo(0.62, -1.12)
-      ctx.closePath()
-      ctx.fill()
-      ctx.fillStyle = '#fff6d6'
-      ctx.fillRect(-0.86, -0.95, 0.3, 0.15)
-      ctx.fillRect(0.56, -0.95, 0.3, 0.15)
     }
+
+    ctx.restore()
   }
 
   private drawMirrors() {
