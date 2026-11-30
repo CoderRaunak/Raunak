@@ -990,10 +990,19 @@ export class DriveEngine {
     quad(0.15, 0.3, zNear, FAR)
     ctx.fill()
 
+    type PedInfo = {
+      seed: number
+      role: 'walk' | 'shop' | 'chat'
+      dir: -1 | 0 | 1
+      cycle: number
+      side: number
+    }
+    const peds: PedInfo[] = []
     const objs: Obj[] = []
     const tr = this.traveled
+    const tSec = this.frame / 60
 
-    // 3D Buildings, Grocery Shops & Stationary Shops on BOTH sides of the highway + People moving around them
+    // 3D Buildings, Grocery Shops & Stationary Shops on BOTH sides of the highway + Lifelike People
     const bldSpacing = 36
     const bFirst = Math.floor(tr / bldSpacing)
     const occupiedZ: { side: number; z: number }[] = []
@@ -1012,22 +1021,62 @@ export class DriveEngine {
         const seed = hash(k * 9.17 + side * 4.3)
         // kind 7 = 3D Building, kind 8 = 3D Grocery Shop, kind 9 = 3D Stationary Shop
         const bKind = hb < 0.56 ? 7 : hb < 0.78 ? 8 : 9
-        const bx = side * (13.2 + hash(k * 3.77 + side * 8.3) * 3.2)
+        const bx = side * (13.4 + hash(k * 3.77 + side * 8.3) * 2.8)
         objs.push({ z, kind: bKind, x: bx, a: seed, b: side })
 
-        // Spawn 1-3 people moving & browsing around each building/shop
-        const pplCount = bKind === 7 ? 1 + (seed > 0.5 ? 1 : 0) : 2 + (seed > 0.65 ? 1 : 0)
+        // Spawn people with distinct, natural behaviors around buildings and shops
+        const pplCount = bKind === 7 ? 2 : 3
         for (let p = 0; p < pplCount; p++) {
           const pSeed = hash(k * 17.3 + side * 5.9 + p * 31.1)
-          const isWalker = p === 0 || pSeed > 0.55
-          const walkSpan = isWalker ? 4.2 : 0.6
-          const phase = this.frame * (isWalker ? 0.014 + pSeed * 0.008 : 0.006) + pSeed * 12
-          const dzOff = Math.sin(phase) * walkSpan
-          const dxOff = isWalker ? Math.cos(phase * 0.7) * 0.65 : (p - 0.5) * 1.3
-          const pz = z - 1.6 + dzOff
-          if (pz > zNear && pz < FAR) {
-            const pxPos = bx - side * 3.4 + dxOff
-            objs.push({ z: pz, kind: 11, x: pxPos, a: pSeed, b: isWalker ? 1 : 0 })
+          const footpathX = bx - side * 3.35
+
+          if (p === 0) {
+            // Continuous sidewalk walker moving smoothly along the block (never jittering in place)
+            const walkDir: -1 | 1 = pSeed > 0.5 ? 1 : -1
+            const walkSpeed = 1.25 + pSeed * 0.55 // realistic 1.25 - 1.8 m/s human pace
+            const span = 26
+            const rawPos = (tSec * walkSpeed + pSeed * span) % span
+            const dz = walkDir === 1 ? rawPos - span * 0.5 : span * 0.5 - rawPos
+            const pz = z + dz
+            if (pz > zNear && pz < FAR) {
+              const pedIdx = peds.length
+              peds.push({
+                seed: pSeed,
+                role: 'walk',
+                dir: walkDir,
+                cycle: tSec * walkSpeed * 4.6 + pSeed * 10,
+                side,
+              })
+              objs.push({ z: pz, kind: 11, x: footpathX + (pSeed - 0.5) * 0.7, a: pedIdx, b: 0 })
+            }
+          } else if (bKind !== 7 && p === 1) {
+            // Shopper standing at the Kirana / Stationary counter browsing & gesturing
+            const pz = z - 1.55 + (pSeed - 0.5) * 0.9
+            if (pz > zNear && pz < FAR) {
+              const pedIdx = peds.length
+              peds.push({
+                seed: pSeed,
+                role: 'shop',
+                dir: 0,
+                cycle: tSec * 1.9 + pSeed * 8,
+                side,
+              })
+              objs.push({ z: pz, kind: 11, x: bx - side * 2.85, a: pedIdx, b: 0 })
+            }
+          } else {
+            // Two neighbors/customers standing near shop corner or entrance chatting naturally
+            const pz = z + 1.8 + (p - 1.5) * 0.75
+            if (pz > zNear && pz < FAR) {
+              const pedIdx = peds.length
+              peds.push({
+                seed: pSeed,
+                role: 'chat',
+                dir: p === 1 ? 1 : -1,
+                cycle: tSec * 2.2 + pSeed * 14,
+                side,
+              })
+              objs.push({ z: pz, kind: 11, x: footpathX - side * 0.45, a: pedIdx, b: 0 })
+            }
           }
         }
       }
@@ -1120,9 +1169,11 @@ export class DriveEngine {
         case 9:
           this.drawShop3D(ctx, 'stationary', o.x, o.a, o.b, s, night, sx, sy, lights)
           break
-        case 11:
-          this.drawPedestrian(ctx, o.a, o.b === 1)
+        case 11: {
+          const ped = peds[o.a]
+          if (ped) this.drawPedestrian(ctx, ped.seed, ped.role, ped.dir, ped.cycle, ped.side)
           break
+        }
         case 10: {
           const v = this.vehicles[o.a]
           this.drawVehicle(ctx, v, s, night)
@@ -2085,144 +2136,275 @@ export class DriveEngine {
     sy: number,
     lights: Light[],
   ) {
-    const floors = seed > 0.55 ? 3 : 2
-    const w = 5.4 + seed * 1.6
-    const h = floors * 2.85 + 0.6
+    const floors = seed > 0.52 ? 3 : 2
+    const w = 5.8 + seed * 1.5
+    const h = floors * 3.0 + 0.75
     const hw = w / 2
     const dxCam = this.camX - worldX
-    // Extrude 3D side wall toward the road/camera so depth is clearly visible from the highway
-    const sideShift = clamp(dxCam * 0.16, -2.4, 2.4)
-    const depthY = -0.65
+    const sideShift = clamp(dxCam * 0.16, -2.5, 2.5)
+    const depthY = -0.68
 
     const palettes = [
-      ['#f3d5b5', '#d4a373', '#9c6644'], // Warm sandstone
-      ['#fde4cf', '#e09f7d', '#9e5a40'], // Terracotta peach
-      ['#e9edc9', '#ccd5ae', '#7f8c5a'], // Sage cream
-      ['#f8edeb', '#d8a48f', '#8c5346'], // Rose plaster
-      ['#fefae0', '#e9c46a', '#9c7a2c'], // Marigold ochre
+      ['#f5ebe0', '#d5bdaf', '#8d6e63', '#5d4037'], // Cream sandstone & teak
+      ['#fae1dd', '#e29578', '#9e533b', '#5e2c1d'], // Terracotta plaster
+      ['#edf2f4', '#8d99ae', '#4a5568', '#2b2d42'], // Modern grey-white concrete
+      ['#fefae0', '#dda15e', '#9c6644', '#582f0e'], // Warm mustard ochre
+      ['#e8f5e9', '#a5d6a7', '#4e7a51', '#264628'], // Mint heritage plaster
     ]
     const pal = palettes[Math.floor(seed * palettes.length) % palettes.length]
 
-    // Grounded shadow + paved concrete apron
-    ctx.fillStyle = 'rgba(0,0,0,0.36)'
+    // Ground ambient-occlusion shadow + concrete sidewalk & curb
+    ctx.fillStyle = 'rgba(0,0,0,0.42)'
     ctx.beginPath()
-    ctx.ellipse(sideShift * 0.25, 0.05, hw + 1.1, 0.65, 0, 0, Math.PI * 2)
+    ctx.ellipse(sideShift * 0.25, 0.06, hw + 1.3, 0.72, 0, 0, Math.PI * 2)
     ctx.fill()
-    ctx.fillStyle = '#9ca3af'
-    ctx.fillRect(-hw - 0.5, -0.1, w + 1.0, 0.16)
+    ctx.fillStyle = '#94a3b8'
+    ctx.fillRect(-hw - 0.85, -0.14, w + 1.7, 0.18)
+    ctx.fillStyle = '#64748b'
+    ctx.fillRect(-hw - 0.85, -0.03, w + 1.7, 0.06)
 
-    // 3D Extruded Side Wall (with side windows!)
+    // 3D Extruded Side Wall with architectural shading, side windows & PVC drainpipe
     const wallX = sideShift > 0 ? hw : -hw
     const sg = ctx.createLinearGradient(wallX, -h, wallX + sideShift, 0)
     sg.addColorStop(0, pal[1])
-    sg.addColorStop(1, pal[2])
+    sg.addColorStop(0.6, pal[2])
+    sg.addColorStop(1, pal[3])
     ctx.fillStyle = sg
     ctx.beginPath()
     ctx.moveTo(wallX, -h)
     ctx.lineTo(wallX + sideShift, -h + depthY)
-    ctx.lineTo(wallX + sideShift, depthY * 0.4)
+    ctx.lineTo(wallX + sideShift, depthY * 0.38)
     ctx.lineTo(wallX, 0)
     ctx.closePath()
     ctx.fill()
 
-    // Side wall windows
     if (Math.abs(sideShift) > 0.35) {
-      for (let fl = 0; fl < floors; fl++) {
-        const wy = -1.7 - fl * 2.75 + depthY * 0.45
-        const wx = wallX + sideShift * 0.35
-        const ww = sideShift * 0.32
-        ctx.fillStyle = night > 0.25 && (fl + Math.round(seed * 10)) % 2 === 0 ? '#fde047' : '#1e293b'
-        ctx.fillRect(Math.min(wx, wx + ww), wy, Math.abs(ww), 1.05)
+      // Side cornice bands
+      ctx.strokeStyle = pal[3]
+      ctx.lineWidth = 0.08
+      for (let fl = 1; fl <= floors; fl++) {
+        const syLine = -fl * 3.0
+        ctx.beginPath()
+        ctx.moveTo(wallX, syLine)
+        ctx.lineTo(wallX + sideShift, syLine + depthY * 0.8)
+        ctx.stroke()
       }
+      // Side wall windows
+      for (let fl = 0; fl < floors; fl++) {
+        const wy = -1.9 - fl * 2.9 + depthY * 0.45
+        const wx = wallX + sideShift * 0.3
+        const ww = sideShift * 0.38
+        ctx.fillStyle = night > 0.25 && (fl + Math.round(seed * 10)) % 2 === 0 ? '#fef08a' : '#1e293b'
+        ctx.fillRect(Math.min(wx, wx + ww), wy, Math.abs(ww), 1.1)
+      }
+      // Vertical PVC rainwater pipe on side wall
+      ctx.strokeStyle = '#cbd5e1'
+      ctx.lineWidth = 0.08
+      ctx.beginPath()
+      ctx.moveTo(wallX + sideShift * 0.82, -h + depthY * 0.82)
+      ctx.lineTo(wallX + sideShift * 0.82, depthY * 0.3)
+      ctx.stroke()
     }
 
-    // 3D Roof Slab + Parapet Wall
+    // 3D Roof Slab + Terracotta Parapet Wall
     ctx.fillStyle = pal[2]
     ctx.beginPath()
-    ctx.moveTo(-hw - 0.15, -h)
-    ctx.lineTo(hw + 0.15, -h)
-    ctx.lineTo(hw + 0.15 + sideShift, -h + depthY)
-    ctx.lineTo(-hw - 0.15 + sideShift, -h + depthY)
+    ctx.moveTo(-hw - 0.2, -h)
+    ctx.lineTo(hw + 0.2, -h)
+    ctx.lineTo(hw + 0.2 + sideShift, -h + depthY)
+    ctx.lineTo(-hw - 0.2 + sideShift, -h + depthY)
     ctx.closePath()
     ctx.fill()
 
-    // Rooftop black water tank & satellite dish
+    // Rooftop Staircase Room (Mumty), Sintex Water Tank & DishTV Antenna
+    const rxOff = sideShift * 0.48
+    ctx.fillStyle = pal[1]
+    ctx.fillRect(hw * 0.15 + rxOff, -h - 1.35 + depthY * 0.48, 1.45, 1.35)
+    ctx.fillStyle = pal[3]
+    ctx.fillRect(hw * 0.1 + rxOff, -h - 1.45 + depthY * 0.48, 1.55, 0.14)
+    // Black Sintex Water Tank
     ctx.fillStyle = '#18181b'
-    ctx.fillRect(-hw * 0.45 + sideShift * 0.5, -h - 0.95 + depthY * 0.5, 0.95, 0.95)
+    ctx.beginPath()
+    ctx.roundRect(-hw * 0.55 + rxOff, -h - 1.05 + depthY * 0.48, 0.95, 1.05, 0.12)
+    ctx.fill()
     ctx.fillStyle = '#38bdf8'
-    ctx.fillRect(-hw * 0.45 + sideShift * 0.5, -h - 0.65 + depthY * 0.5, 0.95, 0.14)
+    ctx.fillRect(-hw * 0.55 + rxOff, -h - 0.72 + depthY * 0.48, 0.95, 0.12)
+    // Satellite Dish
+    ctx.strokeStyle = '#e2e8f0'
+    ctx.lineWidth = 0.06
+    ctx.beginPath()
+    ctx.moveTo(-hw * 0.1 + rxOff, -h + depthY * 0.48)
+    ctx.lineTo(-hw * 0.1 + rxOff, -h - 0.65 + depthY * 0.48)
+    ctx.stroke()
+    ctx.fillStyle = '#f8fafc'
+    ctx.beginPath()
+    ctx.arc(-hw * 0.1 + rxOff, -h - 0.75 + depthY * 0.48, 0.32, 0.2 * Math.PI, 1.15 * Math.PI)
+    ctx.fill()
 
-    // Front Facade with 3D vertical shading
+    // Front Facade with subtle weathering gradient
     const fg = ctx.createLinearGradient(-hw, -h, hw, 0)
     fg.addColorStop(0, pal[0])
-    fg.addColorStop(0.75, pal[1])
+    fg.addColorStop(0.72, pal[1])
     fg.addColorStop(1, pal[2])
     ctx.fillStyle = fg
     ctx.fillRect(-hw, -h, w, h)
-    ctx.strokeStyle = 'rgba(0,0,0,0.18)'
-    ctx.lineWidth = 0.06
-    ctx.strokeRect(-hw, -h, w, h)
 
-    // Roof cornice & floor divider ledges
-    ctx.fillStyle = pal[2]
-    ctx.fillRect(-hw - 0.18, -h - 0.22, w + 0.36, 0.28)
+    // Subtle plaster dampness / weathering near base & below ledges
+    const baseGrime = ctx.createLinearGradient(0, -0.9, 0, 0)
+    baseGrime.addColorStop(0, 'rgba(30,20,10,0)')
+    baseGrime.addColorStop(1, 'rgba(30,20,10,0.22)')
+    ctx.fillStyle = baseGrime
+    ctx.fillRect(-hw, -0.9, w, 0.9)
+
+    // Left & Right Architectural Corner Pilasters
+    for (const pxCol of [-hw, hw - 0.34]) {
+      const cg = ctx.createLinearGradient(pxCol, 0, pxCol + 0.34, 0)
+      cg.addColorStop(0, pal[0])
+      cg.addColorStop(1, pal[2])
+      ctx.fillStyle = cg
+      ctx.fillRect(pxCol, -h, 0.34, h)
+    }
+
+    // Ornate Roof Parapet Railing & Cornice Molding
+    ctx.fillStyle = pal[3]
+    ctx.fillRect(-hw - 0.22, -h - 0.26, w + 0.44, 0.3)
+    ctx.fillStyle = pal[1]
+    ctx.fillRect(-hw - 0.16, -h - 0.56, w + 0.32, 0.3)
+    ctx.fillStyle = pal[3]
+    for (let bx = -hw + 0.2; bx < hw - 0.15; bx += 0.42) {
+      ctx.fillRect(bx, -h - 0.52, 0.16, 0.24)
+    }
+
+    // Floor Divider Slabs, Drop Shadows & Recessed Balconies
     for (let fl = 1; fl < floors; fl++) {
-      const ly = -fl * 2.85
-      ctx.fillStyle = pal[2]
-      ctx.fillRect(-hw - 0.1, ly - 0.1, w + 0.2, 0.18)
-      // Recessed balcony railing on upper floors
-      ctx.fillStyle = 'rgba(15,23,42,0.28)'
-      ctx.fillRect(-hw + 0.45, ly - 0.85, w - 0.9, 0.75)
-      ctx.strokeStyle = '#334155'
-      ctx.lineWidth = 0.045
-      ctx.strokeRect(-hw + 0.45, ly - 0.85, w - 0.9, 0.75)
-      for (let rx = -hw + 0.75; rx < hw - 0.5; rx += 0.38) {
+      const ly = -fl * 3.0
+      // Drop shadow cast beneath slab
+      ctx.fillStyle = 'rgba(0,0,0,0.24)'
+      ctx.fillRect(-hw, ly + 0.08, w, 0.22)
+      ctx.fillStyle = pal[3]
+      ctx.fillRect(-hw - 0.14, ly - 0.1, w + 0.28, 0.2)
+
+      // Center Balcony Recess + Iron Grill Railing + Potted Plants
+      const balW = w * 0.46
+      ctx.fillStyle = 'rgba(15,23,42,0.35)'
+      ctx.fillRect(-balW / 2, ly - 1.05, balW, 0.95)
+      ctx.strokeStyle = '#1e293b'
+      ctx.lineWidth = 0.05
+      ctx.strokeRect(-balW / 2, ly - 1.05, balW, 0.95)
+      for (let rx = -balW / 2 + 0.25; rx < balW / 2 - 0.15; rx += 0.32) {
         ctx.beginPath()
-        ctx.moveTo(rx, ly - 0.85)
+        ctx.moveTo(rx, ly - 1.05)
         ctx.lineTo(rx, ly - 0.1)
         ctx.stroke()
       }
+      // Flower pots on balcony rail
+      ctx.fillStyle = '#b45309'
+      ctx.fillRect(-balW / 2 + 0.2, ly - 1.24, 0.24, 0.2)
+      ctx.fillStyle = '#16a34a'
+      ctx.beginPath()
+      ctx.arc(-balW / 2 + 0.32, ly - 1.32, 0.18, 0, Math.PI * 2)
+      ctx.fill()
     }
 
-    // Windows across every floor (glowing warm yellow at dusk/night)
+    // Detailed Windows with Shutters, Glass Reflections & Chajja Overhangs
     const cols = 3
     for (let fl = 0; fl < floors; fl++) {
-      const wy = -2.15 - fl * 2.85
+      const wy = -2.35 - fl * 3.0
       for (let c = 0; c < cols; c++) {
-        if (fl === 0 && c === 1) continue // Ground floor center has main entrance door
-        const wx = -hw + 0.65 + c * ((w - 1.3) / (cols - 1)) - 0.42
-        const lit = night > 0.22 && hash(seed * 50 + fl * 7 + c * 3) > 0.32
-        ctx.fillStyle = '#3f2e21'
-        ctx.fillRect(wx - 0.06, wy - 0.06, 0.96, 1.22)
-        ctx.fillStyle = lit ? '#fef08a' : '#1e3a5f'
-        ctx.fillRect(wx, wy, 0.84, 1.1)
-        // Window mullions & sunshade chajja
-        ctx.strokeStyle = '#3f2e21'
-        ctx.lineWidth = 0.04
-        ctx.strokeRect(wx, wy, 0.84, 1.1)
+        if (fl === 0 && c === 1) continue // Ground center is main entrance
+        const wx = -hw + 0.85 + c * ((w - 1.7) / (cols - 1)) - 0.44
+        const lit = night > 0.22 && hash(seed * 50 + fl * 7 + c * 3) > 0.3
+
+        // Open wooden window shutters
+        ctx.fillStyle = '#5c3317'
+        ctx.fillRect(wx - 0.22, wy, 0.2, 1.2)
+        ctx.fillRect(wx + 0.9, wy, 0.2, 1.2)
+
+        // Window frame & glass
+        ctx.fillStyle = '#271a12'
+        ctx.fillRect(wx - 0.05, wy - 0.05, 0.98, 1.3)
+        const wg = ctx.createLinearGradient(wx, wy, wx + 0.88, wy + 1.2)
+        if (lit) {
+          wg.addColorStop(0, '#fef9c3')
+          wg.addColorStop(1, '#f59e0b')
+        } else {
+          wg.addColorStop(0, '#335c81')
+          wg.addColorStop(0.5, '#1d3557')
+          wg.addColorStop(1, '#0f172a')
+        }
+        ctx.fillStyle = wg
+        ctx.fillRect(wx, wy, 0.88, 1.2)
+
+        // Glass reflection diagonal streak & mullions
+        if (!lit) {
+          ctx.fillStyle = 'rgba(255,255,255,0.22)'
+          ctx.beginPath()
+          ctx.moveTo(wx + 0.1, wy + 0.05)
+          ctx.lineTo(wx + 0.34, wy + 0.05)
+          ctx.lineTo(wx + 0.16, wy + 1.15)
+          ctx.lineTo(wx + 0.04, wy + 1.15)
+          ctx.closePath()
+          ctx.fill()
+        }
+        ctx.strokeStyle = '#271a12'
+        ctx.lineWidth = 0.045
+        ctx.strokeRect(wx, wy, 0.88, 1.2)
         ctx.beginPath()
-        ctx.moveTo(wx + 0.42, wy)
-        ctx.lineTo(wx + 0.42, wy + 1.1)
-        ctx.moveTo(wx, wy + 0.55)
-        ctx.lineTo(wx + 0.84, wy + 0.55)
+        ctx.moveTo(wx + 0.44, wy)
+        ctx.lineTo(wx + 0.44, wy + 1.2)
+        ctx.moveTo(wx, wy + 0.6)
+        ctx.lineTo(wx + 0.88, wy + 0.6)
         ctx.stroke()
-        ctx.fillStyle = pal[2]
-        ctx.fillRect(wx - 0.12, wy - 0.16, 1.08, 0.12)
+
+        // Concrete Chajja sunshade + shadow cast below
+        ctx.fillStyle = 'rgba(0,0,0,0.28)'
+        ctx.fillRect(wx - 0.1, wy, 1.08, 0.16)
+        ctx.fillStyle = pal[3]
+        ctx.fillRect(wx - 0.16, wy - 0.18, 1.2, 0.16)
+
+        // Split AC outdoor unit mounted beside an upper window
+        if (fl === 1 && c === 2) {
+          ctx.fillStyle = '#f1f5f9'
+          ctx.fillRect(wx + 0.96, wy + 0.35, 0.56, 0.42)
+          ctx.fillStyle = '#334155'
+          ctx.beginPath()
+          ctx.arc(wx + 1.16, wy + 0.56, 0.14, 0, Math.PI * 2)
+          ctx.fill()
+        }
 
         if (lit && s > 2.5) {
-          lights.push({ x: sx + (wx + 0.42) * s, y: sy + (wy + 0.55) * s, r: Math.max(4, s * 0.9), c: '254,230,138' })
+          lights.push({ x: sx + (wx + 0.44) * s, y: sy + (wy + 0.6) * s, r: Math.max(4, s * 0.95), c: '254,230,138' })
         }
       }
     }
 
-    // Ground floor wooden entrance door & steps
-    ctx.fillStyle = '#5c3317'
-    ctx.fillRect(-0.55, -2.15, 1.1, 2.15)
+    // Ground-Floor Covered Entrance Porch, Double Wooden Doors & Bougainvillea Vine
+    ctx.fillStyle = '#271a12'
+    ctx.fillRect(-0.68, -2.35, 1.36, 2.35)
+    ctx.fillStyle = '#6b3e1e'
+    ctx.fillRect(-0.6, -2.26, 0.57, 2.12)
+    ctx.fillRect(0.03, -2.26, 0.57, 2.12)
     ctx.strokeStyle = '#fbbf24'
-    ctx.lineWidth = 0.04
-    ctx.strokeRect(-0.48, -2.06, 0.96, 1.98)
+    ctx.lineWidth = 0.035
+    ctx.strokeRect(-0.52, -2.14, 0.41, 0.85)
+    ctx.strokeRect(0.11, -2.14, 0.41, 0.85)
+    // Porch canopy & stone steps
+    ctx.fillStyle = pal[3]
+    ctx.fillRect(-0.92, -2.52, 1.84, 0.18)
     ctx.fillStyle = '#cbd5e1'
-    ctx.fillRect(-0.75, -0.14, 1.5, 0.14)
+    ctx.fillRect(-0.88, -0.14, 1.76, 0.14)
+
+    // Lush green bush & pink flowers at building corner
+    ctx.fillStyle = '#15803d'
+    ctx.beginPath()
+    ctx.arc(-hw + 0.25, -0.35, 0.38, 0, Math.PI * 2)
+    ctx.arc(-hw + 0.55, -0.25, 0.28, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#ec4899'
+    ctx.beginPath()
+    ctx.arc(-hw + 0.2, -0.45, 0.08, 0, Math.PI * 2)
+    ctx.arc(-hw + 0.42, -0.32, 0.07, 0, Math.PI * 2)
+    ctx.fill()
     void side
   }
 
@@ -2239,254 +2421,501 @@ export class DriveEngine {
     lights: Light[],
   ) {
     const isGrocery = shopType === 'grocery'
-    const w = isGrocery ? 5.8 : 5.4
-    const h = isGrocery ? 4.1 : 3.95
+    const w = isGrocery ? 6.2 : 5.8
+    const h = isGrocery ? 4.45 : 4.3
     const hw = w / 2
     const dxCam = this.camX - worldX
-    const sideShift = clamp(dxCam * 0.16, -2.2, 2.2)
-    const depthY = -0.55
+    const sideShift = clamp(dxCam * 0.16, -2.3, 2.3)
+    const depthY = -0.58
 
-    const wallMain = isGrocery ? '#fef3c7' : '#e0f2fe'
-    const wallShade = isGrocery ? '#d97706' : '#0284c7'
-    const wallDark = isGrocery ? '#92400e' : '#075985'
-    const boardBg = isGrocery ? '#15803d' : '#1d4ed8'
-    const boardAccent = isGrocery ? '#facc15' : '#fde047'
+    const wallMain = isGrocery ? '#f7ede2' : '#eef4f8'
+    const wallMid = isGrocery ? '#e3c9a8' : '#cbd5e1'
+    const wallDark = isGrocery ? '#8d5b32' : '#475569'
+    const boardBg = isGrocery ? '#14532d' : '#1e3a8a'
+    const boardBorder = isGrocery ? '#facc15' : '#fde047'
 
-    // Ground shadow + paved shop veranda
-    ctx.fillStyle = 'rgba(0,0,0,0.4)'
+    // Ground ambient shadow + raised concrete shop platform & step
+    ctx.fillStyle = 'rgba(0,0,0,0.44)'
     ctx.beginPath()
-    ctx.ellipse(sideShift * 0.25, 0.06, hw + 1.2, 0.62, 0, 0, Math.PI * 2)
+    ctx.ellipse(sideShift * 0.25, 0.06, hw + 1.35, 0.68, 0, 0, Math.PI * 2)
     ctx.fill()
-    ctx.fillStyle = '#a8a29e'
-    ctx.fillRect(-hw - 0.7, -0.14, w + 1.4, 0.2)
+    ctx.fillStyle = '#9ca3af'
+    ctx.fillRect(-hw - 0.85, -0.18, w + 1.7, 0.22)
+    ctx.fillStyle = '#6b7280'
+    ctx.fillRect(-hw - 0.85, -0.05, w + 1.7, 0.08)
 
-    // 3D Extruded Side Wall
+    // 3D Extruded Side Wall with masonry lines & wall poster
     const wallX = sideShift > 0 ? hw : -hw
-    ctx.fillStyle = wallDark
+    const sg = ctx.createLinearGradient(wallX, -h, wallX + sideShift, 0)
+    sg.addColorStop(0, wallMid)
+    sg.addColorStop(1, wallDark)
+    ctx.fillStyle = sg
     ctx.beginPath()
     ctx.moveTo(wallX, -h)
     ctx.lineTo(wallX + sideShift, -h + depthY)
-    ctx.lineTo(wallX + sideShift, depthY * 0.4)
+    ctx.lineTo(wallX + sideShift, depthY * 0.38)
     ctx.lineTo(wallX, 0)
     ctx.closePath()
     ctx.fill()
 
-    // 3D Roof Slab
+    if (Math.abs(sideShift) > 0.4) {
+      // Painted advertisement mural on the side wall (classic Indian shop wall ad!)
+      const mx = wallX + sideShift * 0.22
+      const mw = sideShift * 0.56
+      ctx.fillStyle = isGrocery ? '#b91c1c' : '#0369a1'
+      ctx.fillRect(Math.min(mx, mx + mw), -2.7 + depthY * 0.45, Math.abs(mw), 1.35)
+      ctx.strokeStyle = '#fde047'
+      ctx.lineWidth = 0.04
+      ctx.strokeRect(Math.min(mx, mx + mw), -2.7 + depthY * 0.45, Math.abs(mw), 1.35)
+    }
+
+    // 3D Concrete Roof Slab & Parapet
     ctx.fillStyle = wallDark
     ctx.beginPath()
-    ctx.moveTo(-hw - 0.15, -h)
-    ctx.lineTo(hw + 0.15, -h)
-    ctx.lineTo(hw + 0.15 + sideShift, -h + depthY)
-    ctx.lineTo(-hw - 0.15 + sideShift, -h + depthY)
+    ctx.moveTo(-hw - 0.18, -h)
+    ctx.lineTo(hw + 0.18, -h)
+    ctx.lineTo(hw + 0.18 + sideShift, -h + depthY)
+    ctx.lineTo(-hw - 0.18 + sideShift, -h + depthY)
     ctx.closePath()
     ctx.fill()
 
-    // Front Shop Facade
+    // Front Shop Structure with Side Pillars
     const fg = ctx.createLinearGradient(-hw, -h, hw, 0)
     fg.addColorStop(0, wallMain)
-    fg.addColorStop(1, wallShade)
+    fg.addColorStop(1, wallMid)
     ctx.fillStyle = fg
     ctx.fillRect(-hw, -h, w, h)
 
-    // Open Shopfront Interior Cavity (warmly lit inside!)
-    const inW = w - 0.8
-    const inH = 2.65
-    const inG = ctx.createLinearGradient(0, -inH, 0, 0)
-    inG.addColorStop(0, night > 0.2 ? '#fef08a' : '#451a03')
-    inG.addColorStop(0.35, night > 0.2 ? '#fde047' : '#291509')
-    inG.addColorStop(1, '#1c1008')
+    // Deep Warm-Lit Interior Room
+    const inW = w - 0.9
+    const inH = 2.8
+    const inG = ctx.createLinearGradient(0, -inH, 0, -0.8)
+    inG.addColorStop(0, night > 0.2 ? '#fef9c3' : '#6b4423')
+    inG.addColorStop(0.3, night > 0.2 ? '#fde047' : '#4a2e16')
+    inG.addColorStop(1, '#26170b')
     ctx.fillStyle = inG
     ctx.fillRect(-inW / 2, -inH, inW, inH)
 
-    // Interior Stocked Shelves (colorful jars, boxes, books & stationery)
-    const itemCols = isGrocery
-      ? ['#ef4444', '#facc15', '#22c55e', '#38bdf8', '#f97316', '#a855f7']
-      : ['#2563eb', '#dc2626', '#facc15', '#10b981', '#ec4899', '#f97316']
+    // Ceiling Tube Light Fixture inside shop
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(-inW * 0.35, -inH + 0.1, inW * 0.7, 0.07)
+
+    // Realistic Stocked Wooden Shelving (natural muted packaging, jars, books—not flat neon blocks)
+    const shelfGoods = isGrocery
+      ? ['#d97706', '#b91c1c', '#15803d', '#fef3c7', '#0369a1', '#9a3412', '#eab308']
+      : ['#1e3a8a', '#7f1d1d', '#14532d', '#f5f5f4', '#92400e', '#3730a3', '#b45309']
+
     for (let shelf = 0; shelf < 3; shelf++) {
-      const syShelf = -2.35 + shelf * 0.56
-      ctx.fillStyle = '#78350f'
-      ctx.fillRect(-inW / 2 + 0.1, syShelf + 0.34, inW - 0.2, 0.06)
-      for (let b = 0; b < 9; b++) {
-        ctx.fillStyle = itemCols[(b + shelf * 2 + Math.round(seed * 7)) % itemCols.length]
-        const bx = -inW / 2 + 0.2 + b * ((inW - 0.45) / 9)
-        const bh = isGrocery ? 0.24 + (b % 2) * 0.06 : 0.3
-        const bw = isGrocery ? 0.28 : 0.18
-        ctx.fillRect(bx, syShelf + 0.34 - bh, bw, bh)
+      const syShelf = -2.42 + shelf * 0.54
+      // Wooden plank + shadow underneath
+      ctx.fillStyle = '#3e2212'
+      ctx.fillRect(-inW / 2 + 0.08, syShelf + 0.34, inW - 0.16, 0.07)
+      ctx.fillStyle = 'rgba(0,0,0,0.35)'
+      ctx.fillRect(-inW / 2 + 0.08, syShelf + 0.41, inW - 0.16, 0.08)
+
+      const itemsPerRow = isGrocery ? 8 : 11
+      for (let b = 0; b < itemsPerRow; b++) {
+        const bx = -inW / 2 + 0.18 + b * ((inW - 0.36) / itemsPerRow)
+        if (isGrocery) {
+          if (shelf === 0) {
+            // Top shelf: Glass Martabaan Jars with red lids & spice contents
+            ctx.fillStyle = 'rgba(224,242,254,0.65)'
+            ctx.beginPath()
+            ctx.roundRect(bx, syShelf + 0.04, 0.34, 0.3, 0.06)
+            ctx.fill()
+            ctx.fillStyle = shelfGoods[(b + Math.round(seed * 5)) % shelfGoods.length]
+            ctx.fillRect(bx + 0.04, syShelf + 0.12, 0.26, 0.2)
+            ctx.fillStyle = '#dc2626'
+            ctx.fillRect(bx + 0.03, syShelf + 0.01, 0.28, 0.05)
+          } else {
+            // Lower shelves: Shaded grocery cartons & oil tins with label bands
+            const col = shelfGoods[(b + shelf * 3 + Math.round(seed * 7)) % shelfGoods.length]
+            const bh = 0.24 + (b % 2) * 0.05
+            ctx.fillStyle = col
+            ctx.fillRect(bx, syShelf + 0.34 - bh, 0.38, bh)
+            ctx.fillStyle = 'rgba(255,255,255,0.55)'
+            ctx.fillRect(bx + 0.05, syShelf + 0.34 - bh * 0.65, 0.28, bh * 0.28)
+          }
+        } else {
+          // Stationary shelves: Upright & slightly tilted books, files & registers with spine labels
+          const col = shelfGoods[(b + shelf * 2 + Math.round(seed * 9)) % shelfGoods.length]
+          const bh = 0.28 + (b % 3) * 0.03
+          ctx.fillStyle = col
+          ctx.fillRect(bx, syShelf + 0.34 - bh, 0.26, bh)
+          ctx.fillStyle = 'rgba(255,255,255,0.75)'
+          ctx.fillRect(bx + 0.05, syShelf + 0.34 - bh + 0.05, 0.16, 0.05)
+        }
       }
     }
 
     // Shopkeeper inside behind counter
-    ctx.fillStyle = isGrocery ? '#f97316' : '#0284c7'
+    const skBob = Math.sin(this.frame * 0.05 + seed * 10) * 0.02
+    ctx.fillStyle = isGrocery ? '#ea580c' : '#0284c7'
     ctx.beginPath()
-    ctx.arc(0.4, -1.25, 0.24, Math.PI, 0)
+    ctx.arc(0.45, -1.26 + skBob, 0.26, Math.PI, 0)
     ctx.fill()
     ctx.fillStyle = '#d69e72'
     ctx.beginPath()
-    ctx.arc(0.4, -1.42, 0.14, 0, Math.PI * 2)
+    ctx.arc(0.45, -1.44 + skBob, 0.15, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#1c1917'
+    ctx.beginPath()
+    ctx.arc(0.45, -1.48 + skBob, 0.155, Math.PI, 0)
     ctx.fill()
 
-    // Front Display Counter / Glass Showcase
+    // Front Display Counter & Rich Exterior Props
     if (isGrocery) {
-      // Wooden counter + overflowing grain sacks (bori) & vegetable crates out front
-      ctx.fillStyle = '#92400e'
-      ctx.fillRect(-inW / 2, -0.95, inW, 0.95)
-      ctx.fillStyle = '#fbbf24'
-      ctx.fillRect(-inW / 2, -1.02, inW, 0.09)
+      // Teakwood counter with steel top & weighing scale
+      const cntG = ctx.createLinearGradient(0, -1.04, 0, 0)
+      cntG.addColorStop(0, '#9a6534')
+      cntG.addColorStop(1, '#5c3317')
+      ctx.fillStyle = cntG
+      ctx.fillRect(-inW / 2, -1.0, inW, 1.0)
+      ctx.fillStyle = '#e2e8f0'
+      ctx.fillRect(-inW / 2 - 0.05, -1.06, inW + 0.1, 0.08)
 
-      // Open jute grain sacks (dal, rice, wheat) sitting on the veranda
-      const sackCols = ['#eab308', '#f8fafc', '#ea580c']
+      // Digital Weighing Scale on counter
+      ctx.fillStyle = '#334155'
+      ctx.fillRect(-0.35, -1.16, 0.44, 0.1)
+      ctx.fillStyle = '#cbd5e1'
+      ctx.fillRect(-0.4, -1.21, 0.54, 0.05)
+
+      // Rolled-top Jute Grain Sacks (Bori) with granular dal/rice mounds
+      const grainCols = ['#eab308', '#f8fafc', '#ea580c']
       for (let k = 0; k < 3; k++) {
-        const kx = -hw + 0.55 + k * 0.68
-        ctx.fillStyle = '#a16207'
+        const kx = -hw + 0.65 + k * 0.72
+        const sackG = ctx.createLinearGradient(kx - 0.3, -0.82, kx + 0.3, 0)
+        sackG.addColorStop(0, '#b4833e')
+        sackG.addColorStop(1, '#714b1c')
+        ctx.fillStyle = sackG
         ctx.beginPath()
-        ctx.roundRect(kx - 0.26, -0.78, 0.52, 0.78, 0.1)
+        ctx.roundRect(kx - 0.28, -0.82, 0.56, 0.82, 0.12)
         ctx.fill()
-        ctx.fillStyle = sackCols[k]
+        // Folded burlap rim
+        ctx.strokeStyle = '#d6a866'
+        ctx.lineWidth = 0.06
         ctx.beginPath()
-        ctx.ellipse(kx, -0.76, 0.22, 0.09, 0, 0, Math.PI * 2)
+        ctx.ellipse(kx, -0.8, 0.25, 0.08, 0, 0, Math.PI * 2)
+        ctx.stroke()
+        // Grain mound inside
+        ctx.fillStyle = grainCols[k]
+        ctx.beginPath()
+        ctx.ellipse(kx, -0.81, 0.21, 0.07, 0, 0, Math.PI * 2)
         ctx.fill()
       }
-      // Fresh produce crate on the other side
+
+      // Slanted Wooden Vegetable/Fruit Crates on right side of veranda
       ctx.fillStyle = '#78350f'
-      ctx.fillRect(hw - 1.45, -0.62, 1.15, 0.62)
-      ctx.fillStyle = '#ef4444'
+      ctx.fillRect(hw - 1.65, -0.68, 1.35, 0.68)
+      ctx.strokeStyle = '#451a03'
+      ctx.lineWidth = 0.04
+      ctx.strokeRect(hw - 1.65, -0.68, 1.35, 0.68)
+      // Shaded Tomatoes & Bananas
+      ctx.fillStyle = '#dc2626'
+      for (let t = 0; t < 4; t++) {
+        ctx.beginPath()
+        ctx.arc(hw - 1.45 + t * 0.22, -0.72, 0.11, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.fillStyle = '#facc15'
       ctx.beginPath()
-      ctx.arc(hw - 1.1, -0.66, 0.18, 0, Math.PI * 2)
-      ctx.arc(hw - 0.72, -0.66, 0.18, 0, Math.PI * 2)
+      ctx.ellipse(hw - 0.55, -0.72, 0.22, 0.11, -0.2, 0, Math.PI * 2)
       ctx.fill()
     } else {
-      // Stationary Shop: Glass-top notebook/pen display showcase + hanging school backpacks & chart rolls
-      ctx.fillStyle = '#1e3a8a'
-      ctx.fillRect(-inW / 2, -0.98, inW, 0.98)
-      ctx.fillStyle = 'rgba(186,230,253,0.75)'
-      ctx.fillRect(-inW / 2 + 0.12, -0.9, inW - 0.24, 0.42)
-      // Colorful notebooks & pen boxes inside glass case
+      // Stationary Shop: Angled Glass Display Showcase Counter
+      ctx.fillStyle = '#1e293b'
+      ctx.fillRect(-inW / 2, -1.04, inW, 1.04)
+      // Glass display window showing notebooks, geometry boxes & pens
+      const glassG = ctx.createLinearGradient(-inW / 2, -0.96, inW / 2, -0.45)
+      glassG.addColorStop(0, 'rgba(224,242,254,0.85)')
+      glassG.addColorStop(1, 'rgba(125,211,252,0.55)')
+      ctx.fillStyle = glassG
+      ctx.fillRect(-inW / 2 + 0.14, -0.96, inW - 0.28, 0.48)
       for (let k = 0; k < 6; k++) {
-        ctx.fillStyle = itemCols[k % itemCols.length]
-        ctx.fillRect(-inW / 2 + 0.28 + k * 0.66, -0.82, 0.44, 0.26)
+        ctx.fillStyle = shelfGoods[k % shelfGoods.length]
+        ctx.fillRect(-inW / 2 + 0.3 + k * 0.72, -0.88, 0.46, 0.3)
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(-inW / 2 + 0.36 + k * 0.72, -0.82, 0.34, 0.08)
       }
-      // Hanging school bags & rolled chart papers on side pillars
-      const bagCols = ['#ef4444', '#3b82f6', '#f59e0b']
+      // Hanging School Backpacks with straps & front pockets on left pillar
+      const bagCols = ['#dc2626', '#2563eb', '#d97706']
       for (let k = 0; k < 3; k++) {
+        const by = -2.45 + k * 0.62
         ctx.fillStyle = bagCols[k]
         ctx.beginPath()
-        ctx.roundRect(-hw + 0.12, -2.35 + k * 0.58, 0.34, 0.44, 0.08)
+        ctx.roundRect(-hw + 0.08, by, 0.38, 0.48, 0.09)
         ctx.fill()
+        ctx.fillStyle = 'rgba(0,0,0,0.22)'
+        ctx.fillRect(-hw + 0.14, by + 0.22, 0.26, 0.2)
       }
-      // Tall cylindrical bin of colorful chart paper rolls
+      // Tall Metal Bin with Rolled Pastel Chart Papers on right
       ctx.fillStyle = '#475569'
-      ctx.fillRect(hw - 0.62, -0.95, 0.44, 0.95)
+      ctx.fillRect(hw - 0.68, -1.02, 0.48, 1.02)
+      const chartCols = ['#f472b6', '#38bdf8', '#facc15', '#4ade80']
       for (let k = 0; k < 4; k++) {
-        ctx.fillStyle = itemCols[k]
-        ctx.fillRect(hw - 0.58 + k * 0.09, -1.32, 0.07, 0.38)
+        ctx.fillStyle = chartCols[k]
+        ctx.fillRect(hw - 0.62 + k * 0.1, -1.42, 0.075, 0.42)
       }
     }
 
-    // Sloped Striped Shop Awning + Hanging Sachets
-    const awY = -inH - 0.06
-    for (let k = 0; k < 10; k++) {
-      ctx.fillStyle =
-        k % 2 === 0 ? (isGrocery ? '#16a34a' : '#2563eb') : '#fef9c3'
-      const ax = -hw - 0.2 + k * ((w + 0.4) / 10)
-      ctx.fillRect(ax, awY - 0.26, (w + 0.4) / 10, 0.28)
+    // Sloped 3D Corrugated Tin Overhang Awning + Cast Shadow on Shopfront
+    const awY = -inH - 0.04
+    ctx.fillStyle = 'rgba(0,0,0,0.34)'
+    ctx.fillRect(-inW / 2, awY, inW, 0.35)
+
+    const awG = ctx.createLinearGradient(0, awY - 0.45, 0, awY + 0.05)
+    awG.addColorStop(0, isGrocery ? '#15803d' : '#1d4ed8')
+    awG.addColorStop(1, isGrocery ? '#14532d' : '#1e3a8a')
+    ctx.fillStyle = awG
+    ctx.beginPath()
+    ctx.moveTo(-hw - 0.15, awY - 0.42)
+    ctx.lineTo(hw + 0.15, awY - 0.42)
+    ctx.lineTo(hw + 0.32, awY + 0.04)
+    ctx.lineTo(-hw - 0.32, awY + 0.04)
+    ctx.closePath()
+    ctx.fill()
+    // Awning corrugated ribs & trim
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)'
+    ctx.lineWidth = 0.04
+    for (let r = -hw; r <= hw; r += 0.45) {
+      ctx.beginPath()
+      ctx.moveTo(r, awY - 0.4)
+      ctx.lineTo(r * 1.08, awY + 0.03)
+      ctx.stroke()
     }
+    ctx.fillStyle = boardBorder
+    ctx.fillRect(-hw - 0.32, awY + 0.02, w + 0.64, 0.08)
+
+    // Hanging snack/shampoo sachets under grocery awning
     if (isGrocery) {
-      // Hanging colorful shampoo/chips strips under awning
-      for (let k = 0; k < 6; k++) {
-        ctx.fillStyle = itemCols[k % itemCols.length]
-        ctx.fillRect(-inW / 2 + 0.25 + k * 0.72, awY + 0.02, 0.2, 0.48)
+      const stripCols = ['#ef4444', '#facc15', '#3b82f6', '#22c55e', '#f97316']
+      for (let k = 0; k < 5; k++) {
+        ctx.fillStyle = stripCols[k]
+        ctx.fillRect(-inW / 2 + 0.35 + k * 0.92, awY + 0.1, 0.18, 0.52)
       }
     }
 
-    // Illuminated 3D Signboard
+    // Mounted 3D Signboard with Gooseneck Lamps
     ctx.fillStyle = '#09090b'
-    ctx.fillRect(-hw + 0.1, -h + 0.12, w - 0.2, 0.92)
-    ctx.fillStyle = boardBg
-    ctx.fillRect(-hw + 0.18, -h + 0.18, w - 0.36, 0.8)
-    ctx.strokeStyle = boardAccent
+    ctx.fillRect(-hw + 0.08, -h + 0.1, w - 0.16, 0.98)
+    const sbG = ctx.createLinearGradient(0, -h + 0.16, 0, -h + 1.0)
+    sbG.addColorStop(0, boardBg)
+    sbG.addColorStop(1, '#09090b')
+    ctx.fillStyle = sbG
+    ctx.fillRect(-hw + 0.16, -h + 0.16, w - 0.32, 0.86)
+    ctx.strokeStyle = boardBorder
     ctx.lineWidth = 0.06
-    ctx.strokeRect(-hw + 0.18, -h + 0.18, w - 0.36, 0.8)
+    ctx.strokeRect(-hw + 0.16, -h + 0.16, w - 0.32, 0.86)
 
-    if (s > 3.5) {
-      ctx.fillStyle = boardAccent
+    // Signboard top lamps
+    for (const lx of [-hw * 0.55, hw * 0.55]) {
+      ctx.fillStyle = '#e4e4e7'
+      ctx.fillRect(lx - 0.08, -h - 0.06, 0.16, 0.14)
+    }
+
+    if (s > 3.2) {
+      ctx.fillStyle = boardBorder
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       const title = isGrocery
         ? seed > 0.5
-          ? 'KIRANA STORE'
-          : 'GENERAL STORE'
+          ? 'SHARMA KIRANA STORE'
+          : 'GUPTA GENERAL STORE'
         : seed > 0.5
-          ? 'STATIONARY MART'
-          : 'BOOK & PEN SHOP'
-      textM(ctx, title, 0, -h + 0.58, 0.36, s)
+          ? 'VIDYA BOOK DEPOT'
+          : 'MODERN STATIONARY'
+      textM(ctx, title, 0, -h + 0.59, 0.34, s)
     }
 
     if (night > 0.2 && s > 2.5) {
-      lights.push({ x: sx, y: sy - 2.1 * s, r: Math.max(6, s * 1.6), c: '255,244,185' })
+      lights.push({ x: sx, y: sy - 2.2 * s, r: Math.max(7, s * 1.8), c: '255,244,185' })
     }
     void side
   }
 
-  private drawPedestrian(ctx: CanvasRenderingContext2D, seed: number, isWalking: boolean) {
-    const speedMult = isWalking ? 0.18 : 0.05
-    const stride = isWalking ? Math.sin(this.frame * speedMult + seed * 20) * 0.24 : 0
-    const bob = Math.abs(stride) * 0.08
+  private drawPedestrian(
+    ctx: CanvasRenderingContext2D,
+    seed: number,
+    role: 'walk' | 'shop' | 'chat',
+    dir: -1 | 0 | 1,
+    cycle: number,
+    side: number,
+  ) {
+    const isWalking = role === 'walk'
+    // Smooth walking cycle with asymmetric knee lift & natural weight shift
+    const stride = isWalking ? Math.sin(cycle) : Math.sin(cycle) * 0.06
+    const oppStride = isWalking ? Math.sin(cycle + Math.PI) : -stride
+    const liftL = isWalking ? Math.max(0, Math.cos(cycle)) * 0.18 : 0
+    const liftR = isWalking ? Math.max(0, Math.cos(cycle + Math.PI)) * 0.18 : 0
+    const bob = isWalking ? Math.abs(Math.sin(cycle)) * 0.075 : Math.sin(cycle * 0.8) * 0.018
+    const lean = isWalking ? 0.06 : 0
 
-    const shirtCols = ['#2563eb', '#dc2626', '#16a34a', '#f59e0b', '#9333ea', '#0891b2', '#e11d48', '#f8fafc']
-    const pantCols = ['#1e293b', '#334155', '#18181b', '#78350f', '#1e3a8a']
+    // Facing direction: walkers face along their path; shoppers face the shop; chatters face each other
+    const facing = isWalking ? (dir === 1 ? 1 : -1) : role === 'shop' ? side : dir || 1
+
+    const isFemale = seed > 0.56
+    const topCols = ['#1d4ed8', '#b91c1c', '#15803d', '#d97706', '#6d28d9', '#0e7490', '#be185d', '#f1f5f9']
+    const botCols = ['#1e293b', '#334155', '#18181b', '#5c4033', '#1e3a8a']
     const skinCols = ['#d69e72', '#c6865c', '#b57348', '#e0ac84']
-    const shirt = shirtCols[Math.floor(seed * shirtCols.length) % shirtCols.length]
-    const pant = pantCols[Math.floor(seed * 13 * pantCols.length) % pantCols.length]
+    const topCol = topCols[Math.floor(seed * topCols.length) % topCols.length]
+    const botCol = botCols[Math.floor(seed * 13 * botCols.length) % botCols.length]
     const skin = skinCols[Math.floor(seed * 7 * skinCols.length) % skinCols.length]
-    const hasBag = seed > 0.45
+    const hasBag = !isWalking ? seed > 0.35 : seed > 0.5
+    const hasUmbrella = this.rainAmt > 0.35 && seed > 0.32
 
-    // Ground shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.34)'
+    // Grounded soft shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.38)'
     ctx.beginPath()
-    ctx.ellipse(0, 0.02, 0.36, 0.1, 0, 0, Math.PI * 2)
+    ctx.ellipse(0, 0.02, 0.38, 0.11, 0, 0, Math.PI * 2)
     ctx.fill()
 
-    // Animated striding legs
-    ctx.strokeStyle = pant
-    ctx.lineWidth = 0.14
-    ctx.lineCap = 'round'
-    ctx.beginPath()
-    ctx.moveTo(-0.1, -0.78 + bob)
-    ctx.lineTo(-0.12 - stride * 0.6, -0.06)
-    ctx.moveTo(0.1, -0.78 + bob)
-    ctx.lineTo(0.12 + stride * 0.6, -0.06)
-    ctx.stroke()
+    // Articulated Two-Segment Legs (Thigh -> Knee -> Calf -> Shoe)
+    const drawLeg = (hipX: number, swing: number, kneeLift: number, shade: number) => {
+      const hipY = -0.82 + bob
+      const kneeX = hipX + swing * 0.24 + facing * kneeLift * 0.35
+      const kneeY = -0.44 + bob - kneeLift * 0.55
+      const footX = hipX + swing * 0.42 - facing * kneeLift * 0.12
+      const footY = -0.05 - kneeLift * 0.65
 
-    // Shaded torso
-    ctx.fillStyle = shirt
-    ctx.beginPath()
-    ctx.roundRect(-0.24, -1.36 + bob, 0.48, 0.64, 0.08)
-    ctx.fill()
+      ctx.strokeStyle = this.shadeHex(botCol, shade)
+      ctx.lineWidth = 0.145
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.beginPath()
+      ctx.moveTo(hipX, hipY)
+      ctx.lineTo(kneeX, kneeY)
+      ctx.lineTo(footX, footY)
+      ctx.stroke()
 
-    // Swinging arms + optional shopping bag (thaila)
-    ctx.strokeStyle = skin
-    ctx.lineWidth = 0.1
-    ctx.beginPath()
-    ctx.moveTo(-0.24, -1.28 + bob)
-    ctx.lineTo(-0.32 + stride * 0.5, -0.82 + bob)
-    ctx.moveTo(0.24, -1.28 + bob)
-    ctx.lineTo(0.32 - stride * 0.5, -0.82 + bob)
-    ctx.stroke()
-
-    if (hasBag) {
-      ctx.fillStyle = seed > 0.72 ? '#facc15' : '#ef4444'
-      ctx.fillRect(0.24 - stride * 0.5, -0.84 + bob, 0.22, 0.28)
+      // Shoe/sandal
+      ctx.fillStyle = '#18181b'
+      ctx.beginPath()
+      ctx.ellipse(footX + facing * 0.05, footY + 0.02, 0.11, 0.045, 0, 0, Math.PI * 2)
+      ctx.fill()
     }
 
-    // Head & hair
-    ctx.fillStyle = skin
+    // Back leg first, then front leg for natural depth
+    drawLeg(-0.08 * facing, oppStride, liftR, 0.78)
+    drawLeg(0.08 * facing, stride, liftL, 1.0)
+
+    // Back arm swinging in natural opposition
+    const drawArm = (shoulderX: number, swing: number, gesture: number, isFront: boolean) => {
+      const syArm = -1.32 + bob
+      const elbowX = shoulderX + lean + swing * 0.2 + gesture * 0.16
+      const elbowY = -1.04 + bob - gesture * 0.1
+      const handX = shoulderX + lean + swing * 0.34 + gesture * 0.32
+      const handY = -0.78 + bob - gesture * 0.28
+
+      ctx.strokeStyle = isFront ? topCol : this.shadeHex(topCol, 0.75)
+      ctx.lineWidth = 0.11
+      ctx.lineCap = 'round'
+      ctx.beginPath()
+      ctx.moveTo(shoulderX + lean * 0.5, syArm)
+      ctx.lineTo(elbowX, elbowY)
+      ctx.stroke()
+
+      ctx.strokeStyle = skin
+      ctx.lineWidth = 0.09
+      ctx.beginPath()
+      ctx.moveTo(elbowX, elbowY)
+      ctx.lineTo(handX, handY)
+      ctx.stroke()
+
+      return { handX, handY }
+    }
+
+    const gestureAmt =
+      role === 'shop'
+        ? Math.max(0, Math.sin(cycle * 1.1)) * 0.85
+        : role === 'chat'
+          ? Math.max(0, Math.sin(cycle * 1.4)) * 0.65
+          : 0
+
+    drawArm(-0.12 * facing, stride, 0, false)
+
+    // Shaded Torso (Kurti/Saree or Shirt/Kurta)
+    const tg = ctx.createLinearGradient(-0.24, -1.42 + bob, 0.24, -0.75 + bob)
+    tg.addColorStop(0, this.shadeHex(topCol, 1.15))
+    tg.addColorStop(1, this.shadeHex(topCol, 0.72))
+    ctx.fillStyle = tg
     ctx.beginPath()
-    ctx.arc(0, -1.55 + bob, 0.17, 0, Math.PI * 2)
+    if (isFemale) {
+      // Flared Kurti / Saree silhouette
+      ctx.moveTo(-0.2 + lean, -1.4 + bob)
+      ctx.lineTo(0.2 + lean, -1.4 + bob)
+      ctx.lineTo(0.3, -0.52 + bob)
+      ctx.lineTo(-0.3, -0.52 + bob)
+      ctx.closePath()
+      ctx.fill()
+      // Dupatta / Saree pallu diagonal border
+      ctx.strokeStyle = '#fde047'
+      ctx.lineWidth = 0.055
+      ctx.beginPath()
+      ctx.moveTo(-0.18 + lean, -1.38 + bob)
+      ctx.lineTo(0.24, -0.62 + bob)
+      ctx.stroke()
+    } else {
+      ctx.roundRect(-0.22 + lean * 0.5, -1.4 + bob, 0.44, 0.66, 0.09)
+      ctx.fill()
+    }
+
+    // Front arm + swaying shopping bag (Thaila) or Umbrella
+    const frontHand = drawArm(0.12 * facing, oppStride, gestureAmt, true)
+    if (hasBag && !hasUmbrella) {
+      const bagCol = seed > 0.75 ? '#eab308' : seed > 0.55 ? '#dc2626' : '#16a34a'
+      ctx.fillStyle = bagCol
+      ctx.beginPath()
+      ctx.roundRect(frontHand.handX - 0.11, frontHand.handY, 0.24, 0.3, 0.04)
+      ctx.fill()
+      ctx.strokeStyle = '#fef3c7'
+      ctx.lineWidth = 0.025
+      ctx.beginPath()
+      ctx.arc(frontHand.handX + 0.01, frontHand.handY, 0.07, Math.PI, 0)
+      ctx.stroke()
+    }
+
+    // Neck, 3D-Shaded Head & Hair (turned subtly toward facing direction)
+    ctx.fillStyle = skin
+    ctx.fillRect(-0.06 + lean, -1.5 + bob, 0.12, 0.12)
+    const headX = lean * 1.1 + facing * 0.03
+    const headY = -1.61 + bob
+    const hg = ctx.createRadialGradient(headX - 0.04, headY - 0.05, 0.02, headX, headY, 0.19)
+    hg.addColorStop(0, '#f3cfb3')
+    hg.addColorStop(0.6, skin)
+    hg.addColorStop(1, '#6b3e24')
+    ctx.fillStyle = hg
+    ctx.beginPath()
+    ctx.arc(headX, headY, 0.175, 0, Math.PI * 2)
     ctx.fill()
+
+    // Hair (bun/long hair for female, neat crop for male)
     ctx.fillStyle = '#1c1917'
     ctx.beginPath()
-    ctx.arc(0, -1.6 + bob, 0.18, Math.PI, 0)
+    ctx.arc(headX - facing * 0.02, headY - 0.04, 0.182, Math.PI * 0.92, Math.PI * 2.08)
     ctx.fill()
+    if (isFemale) {
+      ctx.beginPath()
+      ctx.arc(headX - facing * 0.17, headY + 0.02, 0.085, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    // Open Monsoon Umbrella when raining!
+    if (hasUmbrella) {
+      const ux = frontHand.handX + facing * 0.06
+      const uy = headY - 0.56
+      ctx.strokeStyle = '#cbd5e1'
+      ctx.lineWidth = 0.035
+      ctx.beginPath()
+      ctx.moveTo(frontHand.handX, frontHand.handY)
+      ctx.lineTo(ux, uy)
+      ctx.stroke()
+      const umbCol = seed > 0.65 ? '#2563eb' : seed > 0.48 ? '#dc2626' : '#18181b'
+      ctx.fillStyle = umbCol
+      ctx.beginPath()
+      ctx.arc(ux, uy + 0.14, 0.68, Math.PI, 0)
+      ctx.closePath()
+      ctx.fill()
+    }
   }
 
   private shadeHex(hex: string, factor: number): string {
