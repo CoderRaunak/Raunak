@@ -29,8 +29,8 @@ export function InstrumentCluster({ hud, night }: { hud: RefObject<HudRefs>; nig
             />
           )
         })}
-        {[0, 40, 80, 120].map((v) => {
-          const a = ((-120 + (v / 140) * 240 - 90) * Math.PI) / 180
+        {[0, 50, 100, 150, 200].map((v) => {
+          const a = ((-120 + (v / 200) * 240 - 90) * Math.PI) / 180
           return (
             <text
               key={v}

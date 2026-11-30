@@ -414,7 +414,7 @@ export class DriveEngine {
     const prevSpeed = this.speed
 
     void cruise
-    const gearMax: Record<Gear, number> = { R: -32, N: 0, '1': 28, '2': 54, '3': 82, '4': 110, '5': 138 }
+    const gearMax: Record<Gear, number> = { R: -36, N: 0, '1': 40, '2': 80, '3': 120, '4': 160, '5': 200 }
     if (!this.started) {
       this.speed = 0
     } else if (this.gear === 'R') {
@@ -447,17 +447,17 @@ export class DriveEngine {
     } else {
       const top = gearMax[this.gear]
       if (gas) {
-        this.speed = Math.min(top, this.speed + 26 * dt)
+        this.speed = Math.min(top, this.speed + 34 * dt)
       } else if (brake) {
         if (this.speed > 0.8) {
-          this.speed = Math.max(0, this.speed - 48 * dt)
+          this.speed = Math.max(0, this.speed - 60 * dt)
         } else {
           // Seamless Back-to-Reverse when stopped!
           this.setGear('R')
-          this.speed = Math.max(gearMax.R, this.speed - 22 * dt)
+          this.speed = Math.max(gearMax.R, this.speed - 24 * dt)
         }
       } else {
-        this.speed = Math.max(0, this.speed - 6 * dt)
+        this.speed = Math.max(0, this.speed - 7 * dt)
       }
     }
     audio.setReverseBeep(this.started && this.gear === 'R' && this.speed < -0.5)
@@ -474,9 +474,10 @@ export class DriveEngine {
     const burnRate = (Math.abs(ms) * dt) / 1000 * (3.2 + this.rpm * 2.4)
     this.fuel = Math.max(2, this.fuel - burnRate)
 
-    const gearSpan = 24
+    const gearSpan = 40
+    const absSpd = Math.abs(this.speed)
     const target =
-      this.speed < 0.5 ? 0.1 : 0.22 + 0.68 * ((this.speed % gearSpan) / gearSpan) + (gas ? 0.06 : 0)
+      absSpd < 0.5 ? 0.1 : 0.22 + 0.68 * ((absSpd % gearSpan) / gearSpan) + (gas ? 0.06 : 0)
     this.rpm += (Math.min(1, target) - this.rpm) * Math.min(1, dt * 6)
     audio.setEngine(this.started ? this.rpm : 0)
     this.shake = Math.max(0, this.shake - dt * 1.4)
@@ -728,8 +729,8 @@ export class DriveEngine {
     ctx.fillStyle = g
     ctx.fillRect(0, 0, W, horizon + 1)
 
-    const speedFov = clamp(Math.abs(this.speed) / 135, 0, 1)
-    const fovScale = this.pov === 'hood' ? 0.86 - speedFov * 0.06 : this.pov === 'chase' ? 0.92 - speedFov * 0.05 : 1
+    const speedFov = clamp(Math.abs(this.speed) / 200, 0, 1)
+    const fovScale = this.pov === 'hood' ? 0.86 - speedFov * 0.08 : this.pov === 'chase' ? 0.92 - speedFov * 0.07 : 1 - speedFov * 0.03
     const cx = W / 2 - this.steer * W * (this.pov === 'chase' ? 0.045 : 0.03)
     const focal = Math.min(Math.max(H * 0.85, W * 0.45), W * 1.1) * fovScale
     const skySteerShift = (cx - W / 2) * 0.85
@@ -4085,7 +4086,7 @@ export class DriveEngine {
       this.hudCache.gear = gear
       h.gear.dataset.gear = gear
     }
-    if (h.needle) h.needle.setAttribute('transform', `rotate(${(-120 + clamp(this.speed / 140, 0, 1) * 240).toFixed(1)} 60 60)`)
+    if (h.needle) h.needle.setAttribute('transform', `rotate(${(-120 + clamp(Math.abs(this.speed) / 200, 0, 1) * 240).toFixed(1)} 60 60)`)
     if (h.rpm) h.rpm.style.transform = `scaleX(${this.rpm.toFixed(3)})`
     if (h.fuel) h.fuel.style.transform = `scaleX(${(this.fuel / 100).toFixed(3)})`
     if (h.fuelNeedle) {
