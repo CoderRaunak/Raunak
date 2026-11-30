@@ -19,6 +19,8 @@ import { Dashboard } from './dashboard'
 import { TopBar } from './top-bar'
 import { HudPanel } from './hud-panel'
 import { NowPlaying } from './now-playing'
+import { FuelBox } from './fuel-box'
+import { FuelPumpModal } from './fuel-pump-modal'
 import { NpcCard } from './npc-card'
 import { IntroCard } from './intro-card'
 import { JumpscareOverlay } from './jumpscare-overlay'
@@ -49,6 +51,8 @@ export function DesiTruckApp() {
   const [started, setStarted] = useState(false)
   const [npc, setNpc] = useState<number | null>(null)
   const [nearNpc, setNearNpc] = useState<number | null>(null)
+  const [nearPump, setNearPump] = useState(false)
+  const [pumpOpen, setPumpOpen] = useState(false)
   const [activeGhost, setActiveGhost] = useState<GhostLore | null>(null)
   const [page, setPage] = useState<PageId>('home')
 
@@ -61,6 +65,7 @@ export function DesiTruckApp() {
       onSeason: setSeason,
       onNpcStop: setNpc,
       onNearNpc: setNearNpc,
+      onNearPump: setNearPump,
       onJumpscare: setActiveGhost,
       onGear: setGear,
     })
@@ -78,17 +83,12 @@ export function DesiTruckApp() {
   }, [])
 
   useEffect(() => {
-    if (engineRef.current) engineRef.current.inputEnabled = page === 'home' && npc === null
-  }, [page, npc])
+    if (engineRef.current) engineRef.current.inputEnabled = page === 'home' && npc === null && !pumpOpen
+  }, [page, npc, pumpOpen])
 
   const changePov = useCallback((m: PovMode) => {
     setPov(m)
     engineRef.current?.setPov(m)
-    if (m === 'cabin') {
-      requestAnimationFrame(() => {
-        engineRef.current?.setMirrors(mirrorL.current, mirrorR.current)
-      })
-    }
   }, [])
 
   const cyclePov = useCallback(() => {
@@ -152,11 +152,16 @@ export function DesiTruckApp() {
       if (e.key === 'Escape') {
         setPage('home')
         setNpc(null)
+        setPumpOpen(false)
         return
       }
       if (isField(e.target)) return
       const engine = engineRef.current
       if (!engine) return
+      if (e.code === 'KeyF' && nearPump && !pumpOpen && npc === null && page === 'home') {
+        setPumpOpen(true)
+        return
+      }
       if (e.code === 'KeyE' && nearNpc !== null && npc === null && page === 'home') {
         setNpc(nearNpc)
         return
@@ -252,8 +257,17 @@ export function DesiTruckApp() {
   const goToNpc = (i: number) => {
     audio.ensure()
     setNpc(null)
+    setPumpOpen(false)
     setPage('home')
     engineRef.current?.goToNpc(i)
+    setStarted(true)
+  }
+  const goToPump = () => {
+    audio.ensure()
+    setNpc(null)
+    setPumpOpen(false)
+    setPage('home')
+    engineRef.current?.goToFuelPump()
     setStarted(true)
   }
   const continueDriving = () => {
@@ -287,8 +301,11 @@ export function DesiTruckApp() {
         className={pov === 'cabin' ? 'pointer-events-none absolute inset-0' : 'hidden'}
       >
         <CabinFrame mirrorL={mirrorL} mirrorR={mirrorR} />
-        <Dashboard hud={hud} engineRef={engineRef} onHonk={honk} night={night} />
+        <Dashboard hud={hud} engineRef={engineRef} onHonk={honk} onGoToPump={goToPump} night={night} />
       </div>
+      {pov !== 'cabin' && started && page === 'home' && (
+        <FuelBox hud={hud} night={night} onGoToPump={goToPump} compact />
+      )}
 
       <TopBar page={page} onNavigate={setPage} />
       <NowPlaying />
@@ -316,10 +333,21 @@ export function DesiTruckApp() {
         onToggleScares={toggleScares}
         onTestScare={testScare}
         onQuickStop={goToNpc}
+        onGoToPump={goToPump}
         onHonk={honk}
       />
 
-      {nearNpc !== null && npc === null && page === 'home' && (
+      {nearPump && !pumpOpen && npc === null && page === 'home' && (
+        <button
+          type="button"
+          onClick={() => setPumpOpen(true)}
+          className="glass absolute bottom-[37%] left-1/2 z-30 -translate-x-1/2 animate-bounce rounded-full border border-amber-400/80 bg-black/70 px-4 py-1.5 text-xs font-extrabold text-amber-300 shadow-lg hover:bg-amber-400 hover:text-black"
+        >
+          ⛽ At Diesel & Petrol Pump — Press F or Tap to Fill Diesel
+        </button>
+      )}
+
+      {nearNpc !== null && npc === null && !pumpOpen && page === 'home' && (
         <button
           type="button"
           onClick={() => setNpc(nearNpc)}
@@ -340,6 +368,7 @@ export function DesiTruckApp() {
         />
       )}
 
+      {pumpOpen && page === 'home' && <FuelPumpModal engineRef={engineRef} onClose={() => setPumpOpen(false)} />}
       {npc !== null && page === 'home' && <NpcCard index={npc} onContinue={continueDriving} />}
       {!started && page === 'home' && <IntroCard onStart={startDriving} />}
 

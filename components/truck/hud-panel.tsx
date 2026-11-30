@@ -90,6 +90,7 @@ export function HudPanel({
   onToggleScares,
   onTestScare,
   onQuickStop,
+  onGoToPump,
   onHonk,
 }: {
   hud: RefObject<HudRefs>
@@ -115,6 +116,7 @@ export function HudPanel({
   onToggleScares: () => void
   onTestScare: () => void
   onQuickStop: (i: number) => void
+  onGoToPump: () => void
   onHonk: () => void
 }) {
   const [open, setOpen] = useState(false)
@@ -380,6 +382,14 @@ export function HudPanel({
             <MapPin className="size-3" aria-hidden="true" /> Quick Stops (Manual Drive)
           </p>
           <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={onGoToPump}
+              className="flex items-center gap-1.5 rounded-md border border-amber-400/40 bg-amber-500/20 px-2 py-1 text-left text-[11px] font-extrabold text-amber-300 hover:bg-amber-400 hover:text-black focus-visible:outline-2 focus-visible:outline-marigold"
+            >
+              <span className="size-2 shrink-0 rounded-full bg-amber-400" />
+              <span className="truncate">⛽ Diesel Pump</span>
+            </button>
             {NPCS.map((n, i) => (
               <button
                 key={n.id}

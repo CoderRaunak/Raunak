@@ -53,6 +53,8 @@ class AudioEngine {
   private engineOsc: OscillatorNode[] = []
   private engineFilter: BiquadFilterNode | null = null
   private rainGain: GainNode | null = null
+  private fuelSrc: AudioBufferSourceNode | null = null
+  private fuelGain: GainNode | null = null
   private revTimer: ReturnType<typeof setInterval> | null = null
   private radioTimer: ReturnType<typeof setInterval> | null = null
   private radioStep = 0
@@ -397,38 +399,6 @@ class AudioEngine {
     }
   }
 
-  /** Speaks Ayush's voice line aloud using Indian Hindi/English speech synthesis + claps */
-  playAyushVoice(text: string) {
-    if (typeof window === 'undefined') return
-    this.ensure()
-    // Three signature claps leading into the voice line
-    this.playClap(0.95)
-    window.setTimeout(() => this.playClap(1.0), 170)
-    window.setTimeout(() => this.playClap(1.0), 340)
-
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-      const utter = new SpeechSynthesisUtterance(text)
-      utter.lang = 'hi-IN'
-      utter.pitch = 1.25
-      utter.rate = 1.02
-      utter.volume = 1
-      const voices = window.speechSynthesis.getVoices()
-      const indian =
-        voices.find((v) => /hi[-_]?IN/i.test(v.lang)) ||
-        voices.find((v) => /en[-_]?IN/i.test(v.lang)) ||
-        voices.find((v) => /india|hindi/i.test(v.name))
-      if (indian) utter.voice = indian
-      window.setTimeout(() => window.speechSynthesis.speak(utter), 220)
-    }
-  }
-
-  stopAyushVoice() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-    }
-  }
-
   /** Dynamic clapping sound for Ayush that scales in volume & sharpness with proximity */
   playClap(intensity: number) {
     const ctx = this.ctx
@@ -646,6 +616,55 @@ class AudioEngine {
   setRain(amount: number) {
     if (!this.ctx || !this.rainGain) return
     this.rainGain.gain.setTargetAtTime(amount * 0.07, this.ctx.currentTime, 0.3)
+  }
+
+  /** Realistic diesel pump flow + motor hum while fueling */
+  setRefueling(on: boolean) {
+    const ctx = this.ensure()
+    if (!ctx) return
+    if (on && !this.fuelSrc) {
+      const src = ctx.createBufferSource()
+      src.buffer = this.noise
+      src.loop = true
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.value = 620
+      bp.Q.value = 1.6
+      const g = ctx.createGain()
+      g.gain.value = 0.001
+      g.gain.linearRampToValueAtTime(0.16, ctx.currentTime + 0.08)
+      src.connect(bp)
+      bp.connect(g)
+      g.connect(this.sfx)
+      src.start()
+      this.fuelSrc = src
+      this.fuelGain = g
+    } else if (!on && this.fuelSrc) {
+      try {
+        this.fuelSrc.stop()
+        this.fuelSrc.disconnect()
+      } catch {}
+      this.fuelSrc = null
+      this.fuelGain = null
+    }
+  }
+
+  /** Crisp metallic auto-cutoff nozzle click when tank hits 100% */
+  playNozzleClick() {
+    const ctx = this.ensure()
+    if (!ctx) return
+    const t = ctx.currentTime + 0.01
+    const o = ctx.createOscillator()
+    const g = ctx.createGain()
+    o.type = 'triangle'
+    o.frequency.setValueAtTime(920, t)
+    o.frequency.exponentialRampToValueAtTime(180, t + 0.07)
+    g.gain.setValueAtTime(0.45, t)
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.09)
+    o.connect(g)
+    g.connect(this.sfx)
+    o.start(t)
+    o.stop(t + 0.1)
   }
 }
 

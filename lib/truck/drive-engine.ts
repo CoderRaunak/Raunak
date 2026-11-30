@@ -75,6 +75,11 @@ export type HudRefs = {
   rpm?: HTMLElement | null
   rpmText?: HTMLElement | null
   fuel?: HTMLElement | null
+  fuelNeedle?: SVGGElement | null
+  fuelLiters?: HTMLElement | null
+  fuelPct?: HTMLElement | null
+  fuelRange?: HTMLElement | null
+  fuelWarn?: HTMLElement | null
   needle?: SVGGElement | null
   distance?: HTMLElement | null
   clock?: HTMLElement | null
@@ -91,6 +96,7 @@ export type EngineCallbacks = {
   onSeason: (s: Season) => void
   onNpcStop: (i: number) => void
   onNearNpc?: (i: number | null) => void
+  onNearPump?: (near: boolean) => void
   onJumpscare?: (ghost: GhostLore | null) => void
   onGear?: (g: Gear) => void
 }
@@ -129,6 +135,8 @@ export class DriveEngine {
   private lightning = 0
   private lastPhase: Phase = 'morning'
   private lastNearNpc: number | null = null
+  private lastNearPump = false
+  private pumpZ = 340
   private nightScaresEnabled = true
   private scareTimer = 26
   private pov: PovMode = 'cabin'
@@ -298,6 +306,22 @@ export class DriveEngine {
     if (this.speed < 45) this.speed = 45
   }
 
+  goToFuelPump() {
+    this.pumpZ = this.traveled + 185
+    if (Math.abs(this.pumpZ - this.npcZ) < 65) this.pumpZ += 85
+    if (!this.started) this.startDriving()
+    if (this.speed < 45) this.speed = 45
+  }
+
+  getFuel() {
+    return this.fuel
+  }
+
+  refillFuel(amountPct: number) {
+    this.fuel = clamp(this.fuel + amountPct, 0, 100)
+    return this.fuel
+  }
+
   continueDriving() {
     this.npcState = 'leaving'
     this.speed = Math.max(this.speed, 4)
@@ -445,7 +469,8 @@ export class DriveEngine {
     this.camX = clamp(this.camX, -6.4, 6.4)
     if (Math.abs(this.camX) > 6.1 && this.speed > 5) this.shake = Math.max(this.shake, 0.15)
     this.traveled += ms * dt
-    this.fuel = Math.max(6, this.fuel - (ms * dt) / 1000 * 1.4)
+    const burnRate = (Math.abs(ms) * dt) / 1000 * (3.2 + this.rpm * 2.4)
+    this.fuel = Math.max(2, this.fuel - burnRate)
 
     const gearSpan = 24
     const target =
@@ -473,6 +498,17 @@ export class DriveEngine {
       this.npcIndex = (this.npcIndex + 1) % NPCS.length
       this.npcZ = this.traveled + 700 + Math.random() * 400
       this.npcState = 'idle'
+    }
+
+    const distToPump = this.pumpZ - this.traveled
+    const nearPump = this.started && distToPump > -22 && distToPump < 36
+    if (nearPump !== this.lastNearPump) {
+      this.lastNearPump = nearPump
+      this.cb.onNearPump?.(nearPump)
+    }
+    if (distToPump < -55) {
+      this.pumpZ = this.traveled + 560 + Math.random() * 240
+      if (Math.abs(this.pumpZ - this.npcZ) < 65) this.pumpZ += 95
     }
 
     if (this.started && this.lastPhase === 'night' && this.nightScaresEnabled) {
@@ -1012,8 +1048,8 @@ export class DriveEngine {
         const hb = hash(k * 2.71 + side * 13.7)
         if (hb < 0.28) continue
         const worldZ = k * bldSpacing + hash(k * 5.13 + side * 3.1) * 12
-        // Keep left side clear near the interactive NPC stall so it never overlaps
-        if (side === -1 && Math.abs(worldZ - this.npcZ) < 38) continue
+        // Keep left side clear near the interactive NPC stall and Petrol/Diesel Pump station
+        if (side === -1 && (Math.abs(worldZ - this.npcZ) < 38 || Math.abs(worldZ - this.pumpZ) < 42)) continue
         const z = worldZ - tr
         if (z < zNear || z > FAR) continue
 
@@ -1114,6 +1150,10 @@ export class DriveEngine {
       objs.push({ z: npcRel + 1.5, kind: 5, x: -11, a: this.npcIndex, b: 0 })
       objs.push({ z: npcRel, kind: 6, x: -8.4, a: this.npcIndex, b: 0 })
     }
+    const pumpRel = this.pumpZ - tr
+    if (pumpRel > zNear && pumpRel < FAR) {
+      objs.push({ z: pumpRel, kind: 12, x: -13.2, a: 0, b: 0 })
+    }
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i]
       const z = v.z - tr
@@ -1174,6 +1214,10 @@ export class DriveEngine {
           if (ped) this.drawPedestrian(ctx, ped.seed, ped.role, ped.dir, ped.cycle, ped.side)
           break
         }
+        case 12:
+          this.drawFuelStation3D(ctx, o.x, s, night, sx, sy, lights)
+          if (o.z < 170) labels.push({ x: sx + 1.5 * s, y: sy - 5.9 * s, text: '⛽ DIESEL & PETROL PUMP', color: '#f59e0b' })
+          break
         case 10: {
           const v = this.vehicles[o.a]
           this.drawVehicle(ctx, v, s, night)
@@ -2122,6 +2166,203 @@ export class DriveEngine {
       ctx.beginPath()
       ctx.arc(0, -1.78 + breath, 0.024, 0, Math.PI * 2)
       ctx.fill()
+    }
+  }
+
+  private drawFuelStation3D(
+    ctx: CanvasRenderingContext2D,
+    worldX: number,
+    s: number,
+    night: number,
+    sx: number,
+    sy: number,
+    lights: Light[],
+  ) {
+    const w = 9.2
+    const hw = w / 2
+    const h = 5.1
+    const dxCam = this.camX - worldX
+    const sideShift = clamp(dxCam * 0.16, -2.8, 2.8)
+    const depthY = -0.75
+
+    // Wide paved concrete forecourt apron connecting seamlessly to the left highway shoulder
+    ctx.fillStyle = '#64748b'
+    ctx.beginPath()
+    ctx.moveTo(-hw - 1.2, 0.12)
+    ctx.lineTo(hw + 6.2, 0.12)
+    ctx.lineTo(hw + 6.2 + sideShift * 0.5, -0.55)
+    ctx.lineTo(-hw - 1.2 + sideShift * 0.5, -0.55)
+    ctx.closePath()
+    ctx.fill()
+
+    // Yellow & black safety entry/exit kerb markings
+    for (let k = 0; k < 10; k++) {
+      ctx.fillStyle = k % 2 === 0 ? '#facc15' : '#18181b'
+      ctx.fillRect(-hw - 0.8 + k * 1.45, 0.04, 1.45, 0.09)
+    }
+
+    // Back Station Office & Air/Nitrogen Kiosk
+    const offW = 4.6
+    const offH = 3.1
+    ctx.fillStyle = '#e2e8f0'
+    ctx.fillRect(-hw + 0.3, -offH, offW, offH)
+    ctx.fillStyle = '#1e3a8a'
+    ctx.fillRect(-hw + 0.3, -offH, offW, 0.45)
+    // Office tinted glass window & door
+    ctx.fillStyle = night > 0.2 ? '#fef08a' : '#1e293b'
+    ctx.fillRect(-hw + 0.65, -2.2, 1.8, 1.25)
+    ctx.fillStyle = '#0f172a'
+    ctx.fillRect(-hw + 2.8, -2.2, 1.1, 2.2)
+    // Free Air & Nitrogen tower on right of office
+    ctx.fillStyle = '#f97316'
+    ctx.fillRect(-hw + 4.35, -1.75, 0.55, 1.75)
+    ctx.fillStyle = '#f8fafc'
+    ctx.fillRect(-hw + 4.43, -1.55, 0.39, 0.35)
+
+    // 4 Steel Canopy Support Pillars
+    for (const pxCol of [-hw + 0.6, -1.2, 1.6, hw - 0.6]) {
+      const pg = ctx.createLinearGradient(pxCol, 0, pxCol + 0.34, 0)
+      pg.addColorStop(0, '#f8fafc')
+      pg.addColorStop(0.6, '#cbd5e1')
+      pg.addColorStop(1, '#64748b')
+      ctx.fillStyle = pg
+      ctx.fillRect(pxCol, -h, 0.34, h)
+      // Orange/Navy pillar base guard
+      ctx.fillStyle = '#ea580c'
+      ctx.fillRect(pxCol - 0.05, -1.1, 0.44, 1.1)
+    }
+
+    // 2 Raised Dispenser Islands with Yellow/Black Crash Bollards & Diesel/Petrol Pumps
+    for (const [idx, ix] of [-2.3, 1.1].entries()) {
+      // Raised concrete island
+      ctx.fillStyle = '#cbd5e1'
+      ctx.fillRect(ix - 1.15, -0.22, 2.3, 0.22)
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(ix - 1.15, -0.22, 2.3, 0.06)
+
+      // Yellow/Black Steel Crash Bollards at island ends
+      for (const bx of [ix - 0.98, ix + 0.84]) {
+        ctx.fillStyle = '#facc15'
+        ctx.fillRect(bx, -0.95, 0.14, 0.75)
+        ctx.fillStyle = '#18181b'
+        ctx.fillRect(bx, -0.78, 0.14, 0.14)
+        ctx.fillRect(bx, -0.48, 0.14, 0.14)
+      }
+
+      // High-Speed Diesel & Petrol Dispenser Unit
+      const isDiesel = idx === 1 // Outer lane island is High-Speed Diesel for trucks!
+      const bodyCol = isDiesel ? '#1d4ed8' : '#ea580c'
+      const topCol = isDiesel ? '#1e3a8a' : '#c2410c'
+      ctx.fillStyle = '#f8fafc'
+      ctx.beginPath()
+      ctx.roundRect(ix - 0.56, -2.05, 1.12, 1.84, 0.08)
+      ctx.fill()
+      ctx.fillStyle = bodyCol
+      ctx.fillRect(ix - 0.56, -2.05, 1.12, 0.42)
+      ctx.fillRect(ix - 0.56, -0.82, 1.12, 0.6)
+
+      // Glowing Digital Meter Display Screen
+      ctx.fillStyle = '#09090b'
+      ctx.fillRect(ix - 0.42, -1.52, 0.84, 0.56)
+      ctx.fillStyle = night > 0.2 ? '#4ade80' : '#22c55e'
+      ctx.fillRect(ix - 0.36, -1.45, 0.72, 0.16)
+      ctx.fillStyle = '#fbbf24'
+      ctx.fillRect(ix - 0.36, -1.22, 0.52, 0.14)
+
+      // Coiled Black Rubber Fuel Hose & Nozzle
+      ctx.strokeStyle = '#18181b'
+      ctx.lineWidth = 0.07
+      ctx.beginPath()
+      ctx.moveTo(ix + 0.54, -1.35)
+      ctx.quadraticCurveTo(ix + 0.82, -0.95, ix + 0.52, -0.62)
+      ctx.stroke()
+      ctx.fillStyle = topCol
+      ctx.fillRect(ix + 0.48, -1.42, 0.12, 0.22)
+    }
+
+    // Uniformed Fuel Pump Attendant standing beside the Diesel Island
+    ctx.fillStyle = '#ea580c'
+    ctx.beginPath()
+    ctx.roundRect(2.15, -1.45, 0.42, 0.7, 0.08)
+    ctx.fill()
+    ctx.fillStyle = '#1e3a8a'
+    ctx.fillRect(2.2, -0.78, 0.14, 0.78)
+    ctx.fillRect(2.38, -0.78, 0.14, 0.78)
+    ctx.fillStyle = '#d69e72'
+    ctx.beginPath()
+    ctx.arc(2.36, -1.62, 0.16, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#ea580c'
+    ctx.beginPath()
+    ctx.arc(2.36, -1.67, 0.17, Math.PI, 0)
+    ctx.fill()
+
+    // 3D Canopy Roof (Extruded Side + Top + Iconic Saffron & Navy Fascia)
+    const wallX = sideShift > 0 ? hw + 0.3 : -hw - 0.3
+    ctx.fillStyle = '#172554'
+    ctx.beginPath()
+    ctx.moveTo(wallX, -h - 0.95)
+    ctx.lineTo(wallX + sideShift, -h - 0.95 + depthY)
+    ctx.lineTo(wallX + sideShift, -h + depthY)
+    ctx.lineTo(wallX, -h)
+    ctx.closePath()
+    ctx.fill()
+
+    ctx.fillStyle = '#334155'
+    ctx.beginPath()
+    ctx.moveTo(-hw - 0.3, -h - 0.95)
+    ctx.lineTo(hw + 0.3, -h - 0.95)
+    ctx.lineTo(hw + 0.3 + sideShift, -h - 0.95 + depthY)
+    ctx.lineTo(-hw - 0.3 + sideShift, -h - 0.95 + depthY)
+    ctx.closePath()
+    ctx.fill()
+
+    // Main Canopy Fascia (Saffron Orange Top + White Band + Deep Navy Bottom)
+    ctx.fillStyle = '#f97316'
+    ctx.fillRect(-hw - 0.3, -h - 0.95, w + 0.6, 0.45)
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(-hw - 0.3, -h - 0.5, w + 0.6, 0.12)
+    ctx.fillStyle = '#1e3a8a'
+    ctx.fillRect(-hw - 0.3, -h - 0.38, w + 0.6, 0.38)
+
+    // Under-canopy bright LED ceiling panels
+    for (const lx of [-2.6, 0, 2.6]) {
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(lx - 0.55, -h + 0.01, 1.1, 0.08)
+      if (night > 0.18 && s > 2.2) {
+        lights.push({ x: sx + lx * s, y: sy - (h - 0.4) * s, r: Math.max(10, s * 2.4), c: '255,250,225' })
+      }
+    }
+
+    if (s > 3.0) {
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      textM(ctx, 'INDIAN HIGHWAY FUELS', 0, -h - 0.72, 0.34, s)
+      ctx.fillStyle = '#fde047'
+      textM(ctx, 'HIGH SPEED DIESEL • PETROL • 24x7', 0, -h - 0.19, 0.21, s)
+    }
+
+    // Tall Illuminated Highway Price Totem Sign at Forecourt Edge
+    const tx = hw + 1.35
+    ctx.fillStyle = '#1e3a8a'
+    ctx.fillRect(tx - 0.75, -4.6, 1.5, 4.6)
+    ctx.fillStyle = '#f97316'
+    ctx.fillRect(tx - 0.75, -4.6, 1.5, 0.85)
+    ctx.fillStyle = '#09090b'
+    ctx.fillRect(tx - 0.62, -3.55, 1.24, 0.75)
+    ctx.fillRect(tx - 0.62, -2.6, 1.24, 0.75)
+    if (s > 3.5) {
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      textM(ctx, 'DIESEL', tx, -3.35, 0.16, s)
+      ctx.fillStyle = '#4ade80'
+      textM(ctx, '₹89.65', tx, -3.02, 0.22, s)
+      ctx.fillStyle = '#ffffff'
+      textM(ctx, 'PETROL', tx, -2.4, 0.16, s)
+      ctx.fillStyle = '#fbbf24'
+      textM(ctx, '₹104.20', tx, -2.07, 0.22, s)
     }
   }
 
@@ -3695,6 +3936,20 @@ export class DriveEngine {
     if (h.needle) h.needle.setAttribute('transform', `rotate(${(-120 + clamp(this.speed / 140, 0, 1) * 240).toFixed(1)} 60 60)`)
     if (h.rpm) h.rpm.style.transform = `scaleX(${this.rpm.toFixed(3)})`
     if (h.fuel) h.fuel.style.transform = `scaleX(${(this.fuel / 100).toFixed(3)})`
+    if (h.fuelNeedle) {
+      const deg = -90 + (this.fuel / 100) * 180
+      h.fuelNeedle.setAttribute('transform', `rotate(${deg.toFixed(1)} 50 50)`)
+    }
+    const liters = Math.round((this.fuel / 100) * 240)
+    const pctInt = Math.round(this.fuel)
+    this.setText('fuelL', h.fuelLiters, `${liters} L`)
+    this.setText('fuelP', h.fuelPct, `${pctInt}%`)
+    this.setText('fuelR', h.fuelRange, `Range: ~${liters * 2} km`)
+    const lowFuel = this.fuel < 22 ? 'true' : 'false'
+    if (h.fuelWarn && this.hudCache.fuelWarn !== lowFuel) {
+      this.hudCache.fuelWarn = lowFuel
+      h.fuelWarn.dataset.low = lowFuel
+    }
     if (h.wheel) h.wheel.style.transform = `rotate(${(this.steer * 130).toFixed(1)}deg)`
     if (h.root && this.frame % 2 === 0) h.root.style.setProperty('--sway', `${(-this.steer * 10).toFixed(1)}deg`)
     if (h.mapPath && h.mapDot && this.frame % 6 === 0) {

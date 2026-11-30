@@ -1,6 +1,7 @@
 import type { RefObject } from 'react'
 import type { DriveEngine, HudRefs } from '@/lib/truck/drive-engine'
 import { CassetteDeck } from './cassette-deck'
+import { FuelBox } from './fuel-box'
 import { InstrumentCluster } from './instrument-cluster'
 import { SteeringWheel } from './steering-wheel'
 import { GaneshaIdol, PottedPlant, Sunglasses } from './ornaments'
@@ -9,11 +10,13 @@ export function Dashboard({
   hud,
   engineRef,
   onHonk,
+  onGoToPump,
   night,
 }: {
   hud: RefObject<HudRefs>
   engineRef: RefObject<DriveEngine | null>
   onHonk: () => void
+  onGoToPump: () => void
   night: boolean
 }) {
   return (
@@ -47,8 +50,11 @@ export function Dashboard({
         <div className="w-[min(58vw,320px)] shrink-0 md:w-[min(30vw,340px)]">
           <CassetteDeck night={night} />
         </div>
-        <div className="pointer-events-auto">
+        <div className="pointer-events-auto flex items-stretch gap-2">
           <InstrumentCluster hud={hud} night={night} />
+          <div className="hidden lg:block">
+            <FuelBox hud={hud} night={night} onGoToPump={onGoToPump} />
+          </div>
         </div>
       </div>
 
