@@ -259,7 +259,7 @@ class AudioEngine {
   horn() {
     if (typeof window === 'undefined') return
     if (!this.hornEl) {
-      this.hornEl = new Audio('/audio/horn.mp3')
+      this.hornEl = new Audio('./audio/horn.mp3')
       this.hornEl.preload = 'auto'
     }
     this.hornEl.volume = 0.95
@@ -270,7 +270,7 @@ class AudioEngine {
   playKoyal() {
     if (typeof window === 'undefined') return
     if (!this.koyalEl) {
-      this.koyalEl = new Audio('/audio/koyal.mp3')
+      this.koyalEl = new Audio('./audio/koyal.mp3')
       this.koyalEl.preload = 'auto'
     }
     this.koyalEl.volume = 1
