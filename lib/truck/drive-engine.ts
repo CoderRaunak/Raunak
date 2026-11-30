@@ -13,6 +13,23 @@ const BRIDGE_SPACING = 360
 const BRIDGE_OFFSET = 215
 const BRANCH_SPACING = 230
 const BRANCH_OFFSET = 140
+const RAIL_SPACING = 360
+const RAIL_OFFSET = 160
+const ROB_HALF = 76
+const ROB_HEIGHT = 5.6
+const TRAIN_LEN = 96
+const RAIL_GATE_NAMES = [
+  'PHATAK NO. 42-B • BARAUNI LINE',
+  'PHATAK NO. 57-A • BEGUSARAI LINE',
+  'PHATAK NO. 19-C • PATNA MAIN LINE',
+  'PHATAK NO. 64-B • MOKAMA LINE',
+]
+const ROB_NAMES = [
+  'BARAUNI RAIL OVERBRIDGE (ROB)',
+  'BEGUSARAI RAIL OVERBRIDGE (ROB)',
+  'PATNA EXPRESS RAIL FLYOVER (ROB)',
+  'NH-19 RAILWAY OVERBRIDGE (ROB)',
+]
 const BRIDGE_NAMES = [
   'BEGUSARAI FLYOVER',
   'NH-19 EXPRESS OVERBRIDGE',
@@ -107,6 +124,22 @@ type Light = { x: number; y: number; r: number; c: string; a?: number }
 type Obj = { z: number; kind: number; x: number; a: number; b: number }
 type SurfaceKind = 'highway' | 'branch-paved' | 'branch-dirt' | 'shoulder' | 'offroad'
 type DustPuff = { x: number; y: number; vx: number; vy: number; r: number; life: number; maxLife: number; mud: boolean }
+type RailCrossing = {
+  k: number
+  worldZ: number
+  type: 'gate' | 'rob'
+  name: string
+  dir: 1 | -1
+  state: 'open' | 'closing' | 'closed' | 'opening'
+  gateClose: number
+  trainActive: boolean
+  trainX: number
+  trainSpeed: number
+  trainStyle: 'rajdhani' | 'icf'
+  timer: number
+  cycled: boolean
+  hornPlayed: boolean
+}
 type Crosser = {
   k: number
   z: number
@@ -199,6 +232,13 @@ export class DriveEngine {
   private dust: DustPuff[] = []
   private surface: SurfaceKind = 'highway'
   private surfaceLabel = ''
+  private rails: RailCrossing[] = []
+  private camElev = 0
+  private camPitch = 0
+  private bellTimer = 0
+  private railBanner = ''
+  private railBannerColor = '#ef4444'
+  private railOpenBannerTimer = 0
   private hornAlert = 0
   private birds: Bird[] = []
   private birdTimer = 5
@@ -359,6 +399,7 @@ export class DriveEngine {
   goToNpc(i: number) {
     this.npcIndex = i
     this.npcZ = this.traveled + 190
+    if (this.isNearRail(this.npcZ, 18)) this.npcZ += 95
     this.npcState = 'idle'
     if (!this.started) this.startDriving()
     if (this.speed < 45) this.speed = 45
@@ -367,6 +408,7 @@ export class DriveEngine {
   goToFuelPump() {
     this.pumpZ = this.traveled + 185
     if (Math.abs(this.pumpZ - this.npcZ) < 65) this.pumpZ += 85
+    if (this.isNearRail(this.pumpZ, 18)) this.pumpZ += 95
     if (!this.started) this.startDriving()
     if (this.speed < 45) this.speed = 45
   }
@@ -454,6 +496,39 @@ export class DriveEngine {
     }
     // Gentle outward sweep along the branch so truck can cruise off-road along it for ~100m
     return b.side * (16.0 + Math.min(dz - 28, 80) * 0.08)
+  }
+
+  private railMeta(k: number) {
+    const worldZ = k * RAIL_SPACING + RAIL_OFFSET
+    const type: 'gate' | 'rob' = k % 2 === 0 ? 'gate' : 'rob'
+    const name =
+      type === 'gate'
+        ? RAIL_GATE_NAMES[Math.abs(k) % RAIL_GATE_NAMES.length]
+        : ROB_NAMES[Math.abs(k) % ROB_NAMES.length]
+    return { k, worldZ, type, name }
+  }
+
+  private isNearRail(worldZ: number, extraMargin = 0): boolean {
+    const k = Math.round((worldZ - RAIL_OFFSET) / RAIL_SPACING)
+    if (k < 0) return false
+    const r = this.railMeta(k)
+    const span = (r.type === 'rob' ? ROB_HALF + 14 : 34) + extraMargin
+    return Math.abs(worldZ - r.worldZ) < span
+  }
+
+  private robElevationAt(worldZ: number): number {
+    const k = Math.round((worldZ - RAIL_OFFSET) / RAIL_SPACING)
+    if (k < 0 || k % 2 === 0) return 0 // Only odd k are ROBs
+    const center = k * RAIL_SPACING + RAIL_OFFSET
+    const dz = Math.abs(worldZ - center)
+    if (dz >= ROB_HALF) return 0
+    if (dz <= 24) return ROB_HEIGHT
+    const u = (ROB_HALF - dz) / (ROB_HALF - 24)
+    return smooth(clamp(u, 0, 1)) * ROB_HEIGHT
+  }
+
+  private robSlopeAt(worldZ: number): number {
+    return (this.robElevationAt(worldZ + 1.5) - this.robElevationAt(worldZ - 1.5)) / 3
   }
 
   private isNearBridge(worldZ: number, margin = 24): boolean {
@@ -609,10 +684,21 @@ export class DriveEngine {
     const steerDir = this.speed < 0 ? -1 : 1
     const gripFactor = this.surface === 'offroad' ? 0.88 : this.surface === 'branch-dirt' ? 0.94 : 1.0
     this.camX += this.steer * steerDir * dt * 8.6 * gripFactor * clamp(movingSpd / 38, 0.12, 1) * lateral
-    // Full off-roading & sideways branch driving unlocked up to ±21.5m!
-    this.camX = clamp(this.camX, -21.5, 21.5)
-    if (Math.abs(this.camX) > 20.8 && movingSpd > 5) this.shake = Math.max(this.shake, 0.3)
+    // Full off-roading unlocked up to ±21.5m on open ground, kept inside concrete parapet walls on ROBs
+    const prevTraveled = this.traveled
+    const onRobDeck = this.robElevationAt(this.traveled) > 0.15
+    const maxLat = onRobDeck ? 6.45 : 21.5
+    this.camX = clamp(this.camX, -maxLat, maxLat)
+    if (Math.abs(this.camX) > maxLat - 0.6 && movingSpd > 5) this.shake = Math.max(this.shake, 0.25)
     this.traveled += ms * dt
+
+    // Smooth vertical camera elevation & ramp pitch when driving over a Railway Overbridge (ROB)
+    const targetElev = this.robElevationAt(this.traveled)
+    this.camElev += (targetElev - this.camElev) * Math.min(1, dt * 14)
+    const targetPitch = this.robSlopeAt(this.traveled)
+    this.camPitch += (targetPitch - this.camPitch) * Math.min(1, dt * 8)
+
+    this.updateRailways(dt, prevTraveled)
 
     // Spawn dust clouds / mud splashes when driving off-road or on kaccha dirt branches
     const isDusty =
@@ -707,6 +793,198 @@ export class DriveEngine {
     }
   }
 
+  private updateRailways(dt: number, prevTraveled: number) {
+    const tr = this.traveled
+    const minK = Math.max(0, Math.floor((tr - 140 - RAIL_OFFSET) / RAIL_SPACING))
+    const maxK = Math.ceil((tr + FAR + 120 - RAIL_OFFSET) / RAIL_SPACING)
+
+    // Remove crossings far outside view
+    this.rails = this.rails.filter((r) => r.k >= minK && r.k <= maxK)
+
+    for (let k = minK; k <= maxK; k++) {
+      if (this.rails.some((r) => r.k === k)) continue
+      const meta = this.railMeta(k)
+      const dir: 1 | -1 = k % 4 < 2 ? 1 : -1
+      const trainStyle: 'rajdhani' | 'icf' = hash(k * 9.3 + 2.1) > 0.48 ? 'rajdhani' : 'icf'
+      this.rails.push({
+        k,
+        worldZ: meta.worldZ,
+        type: meta.type,
+        name: meta.name,
+        dir,
+        state: 'open',
+        gateClose: 0,
+        trainActive: false,
+        trainX: -dir * 95,
+        trainSpeed: 23 + hash(k * 5.7) * 7,
+        trainStyle,
+        timer: meta.type === 'rob' ? 1.5 : 4,
+        cycled: false,
+        hornPlayed: false,
+      })
+    }
+
+    let maxRumble = 0
+    let ringBellNear = false
+    let activeBanner = ''
+    let activeBannerColor = '#ef4444'
+
+    if (this.railOpenBannerTimer > 0) {
+      this.railOpenBannerTimer = Math.max(0, this.railOpenBannerTimer - dt)
+      activeBanner = '✅ RAILWAY GATE OPEN — SAFE TO CROSS'
+      activeBannerColor = '#22c55e'
+    }
+
+    for (const c of this.rails) {
+      const dist = c.worldZ - tr
+
+      if (c.type === 'rob') {
+        // Road Over Bridge: train passes underneath smoothly while truck crosses overhead with NO WAIT
+        if (!c.trainActive) {
+          c.timer -= dt
+          if ((this.started && dist > -30 && dist < 195 && !c.cycled) || c.timer <= 0) {
+            c.trainActive = true
+            c.trainX = -c.dir * 82
+            c.cycled = true
+            c.hornPlayed = false
+            if (Math.abs(dist) < 170) audio.playTrainHorn(0.18)
+          }
+        } else {
+          c.trainX += c.dir * c.trainSpeed * dt
+          if (Math.abs(dist) < 150) {
+            const trackProx = clamp(1 - Math.abs(dist) / 150, 0, 1)
+            const xProx = clamp(1 - Math.abs(c.trainX - c.dir * (TRAIN_LEN * 0.45)) / 95, 0.15, 1)
+            maxRumble = Math.max(maxRumble, trackProx * xProx * 0.55)
+          }
+          if (c.dir === 1 ? c.trainX - TRAIN_LEN > 88 : c.trainX + TRAIN_LEN < -88) {
+            c.trainActive = false
+            c.timer = 9 + hash(c.k * 3.1) * 6
+          }
+        }
+
+        if (this.started && Math.abs(dist) < ROB_HALF) {
+          activeBanner = c.trainActive
+            ? `🌉 ${c.name} • PASSING OVER TRAIN (NO WAIT)`
+            : `🌉 ${c.name} • FLYOVER OVER RAILWAY`
+          activeBannerColor = '#38bdf8'
+        }
+        continue
+      }
+
+      // Level Crossing (Railway Gate / Phatak) state machine
+      if (c.state === 'open') {
+        c.gateClose = Math.max(0, c.gateClose - dt * 0.7)
+        // Trigger train & gate closure as truck approaches within 190m so user gets the full experience
+        if (this.started && !c.cycled && dist > 18 && dist < 195) {
+          c.state = 'closing'
+          c.timer = 2.4
+          c.hornPlayed = false
+          audio.playTrainHorn(0.24)
+        }
+      } else if (c.state === 'closing') {
+        c.gateClose = Math.min(1, c.gateClose + dt / 2.2)
+        c.timer -= dt
+        if (Math.abs(dist) < 165) ringBellNear = true
+        if (c.timer <= 0 && c.gateClose >= 0.98) {
+          c.state = 'closed'
+          c.gateClose = 1
+          c.trainActive = true
+          c.trainX = -c.dir * 86
+          c.hornPlayed = false
+        }
+      } else if (c.state === 'closed') {
+        c.gateClose = 1
+        if (Math.abs(dist) < 165) ringBellNear = true
+        if (c.trainActive) {
+          c.trainX += c.dir * c.trainSpeed * dt
+          if (!c.hornPlayed && Math.abs(c.trainX) < 30 && Math.abs(dist) < 120) {
+            c.hornPlayed = true
+            audio.playTrainHorn(0.28)
+          }
+          if (Math.abs(dist) < 140) {
+            const distProx = clamp(1 - Math.abs(dist) / 140, 0, 1)
+            const centerX = c.trainX - c.dir * (TRAIN_LEN * 0.45)
+            const xProx = clamp(1 - Math.abs(centerX) / 85, 0.2, 1)
+            maxRumble = Math.max(maxRumble, distProx * xProx)
+          }
+          // Check when the entire train (locomotive + all 7 coaches) clears the road
+          const cleared = c.dir === 1 ? c.trainX - TRAIN_LEN > 24 : c.trainX + TRAIN_LEN < -24
+          if (cleared) {
+            c.trainActive = false
+            c.state = 'opening'
+            c.timer = 1.8
+          }
+        } else {
+          c.state = 'opening'
+        }
+      } else if (c.state === 'opening') {
+        c.gateClose = Math.max(0, c.gateClose - dt / 1.9)
+        if (c.gateClose <= 0.02) {
+          c.gateClose = 0
+          c.state = 'open'
+          c.cycled = true
+          if (Math.abs(dist) < 95) {
+            this.railOpenBannerTimer = 3.2
+          }
+        }
+      }
+
+      // Hard physical stop barrier when the railway gate is closing or closed (truck MUST wait!)
+      if (c.gateClose > 0.22) {
+        const stopFront = c.worldZ - 9.5
+        const stopBack = c.worldZ + 9.5
+        if (prevTraveled <= stopFront + 1.5 && this.traveled > stopFront) {
+          const impact = Math.abs(this.speed)
+          this.traveled = stopFront
+          this.speed = 0
+          if (impact > 18) {
+            audio.thud()
+            this.shake = Math.max(this.shake, 0.55)
+          }
+        } else if (prevTraveled >= stopBack - 1.5 && this.traveled < stopBack) {
+          const impact = Math.abs(this.speed)
+          this.traveled = stopBack
+          this.speed = 0
+          if (impact > 18) {
+            audio.thud()
+            this.shake = Math.max(this.shake, 0.55)
+          }
+        }
+
+        // Clear status banner when approaching or waiting at closed railway gate
+        if (dist > -14 && dist < 135) {
+          if (c.state === 'closing') {
+            activeBanner = `🔔 ${c.name} CLOSING — STOP & WAIT`
+            activeBannerColor = '#f59e0b'
+          } else if (c.state === 'opening') {
+            activeBanner = `🚧 TRAIN PASSED — GATES OPENING...`
+            activeBannerColor = '#facc15'
+          } else {
+            activeBanner = `🚂 RAILWAY GATE CLOSED — WAIT FOR TRAIN TO CROSS`
+            activeBannerColor = '#ef4444'
+          }
+        }
+      } else if (c.state === 'open' && !c.cycled && dist > 15 && dist < 120) {
+        activeBanner = `⚠️ RAILWAY GATE AHEAD — ${c.name}`
+        activeBannerColor = '#fbbf24'
+      }
+    }
+
+    if (ringBellNear && this.started) {
+      this.bellTimer -= dt
+      if (this.bellTimer <= 0) {
+        audio.playCrossingBell(0.2)
+        this.bellTimer = 0.52
+      }
+    } else {
+      this.bellTimer = 0
+    }
+
+    audio.setTrainRumble(this.started ? maxRumble : 0)
+    this.railBanner = activeBanner
+    this.railBannerColor = activeBannerColor
+  }
+
   private clearPathForHorn() {
     const tr = this.traveled
     for (const v of this.vehicles) {
@@ -765,7 +1043,22 @@ export class DriveEngine {
     if (this.hornAlert > 0) this.clearPathForHorn()
 
     for (const v of this.vehicles) {
-      v.z += v.v * dt
+      const nextZ = v.z + v.v * dt
+      let blockedByGate = false
+      for (const rc of this.rails) {
+        if (rc.type !== 'gate' || rc.gateClose < 0.2) continue
+        if (v.v > 0 && v.z <= rc.worldZ - 9 && nextZ >= rc.worldZ - 11.5) {
+          v.z = Math.min(v.z, rc.worldZ - 11.5)
+          blockedByGate = true
+          break
+        }
+        if (v.v < 0 && v.z >= rc.worldZ + 9 && nextZ <= rc.worldZ + 11.5) {
+          v.z = Math.max(v.z, rc.worldZ + 11.5)
+          blockedByGate = true
+          break
+        }
+      }
+      if (!blockedByGate) v.z = nextZ
 
       // Handle timed yield & smooth return to nearest standard lane once clear
       if (v.yieldTimer > 0) {
@@ -1063,8 +1356,10 @@ export class DriveEngine {
     const sf = clamp(this.speed / 80, 0, 1)
     const shakeY = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 6 : 0
     const bob = Math.sin(this.traveled * 0.8) * 1.2 * sf + shakeY
-    const camH = this.povCamH()
-    const horizon = H * this.povHorizonRatio() + bob * (this.pov === 'chase' ? 0.55 : 1)
+    const baseCamH = this.povCamH()
+    const camH = baseCamH + this.camElev
+    const pitchPx = clamp(this.camPitch * H * 0.42, -H * 0.08, H * 0.08)
+    const horizon = H * this.povHorizonRatio() + bob * (this.pov === 'chase' ? 0.55 : 1) + pitchPx
     // cx and focal computed above for unified 3D sky & road projection
     const camX = this.camX
     const greyMix = this.rainAmt * 0.55
@@ -1278,6 +1573,7 @@ export class DriveEngine {
     const zNear = Math.max(1.2, (camH * focal) / (H - horizon + 2))
     const px = (x: number, z: number) => cx + ((x - camX) * focal) / z
     const py = (z: number) => horizon + (camH * focal) / z
+    const pyElev = (z: number, ey: number) => horizon + ((camH - ey) * focal) / z
 
     const quad = (xa: number, xb: number, z0: number, z1: number) => {
       const y0 = py(z0)
@@ -1540,6 +1836,184 @@ export class DriveEngine {
       ctx.fill()
     }
 
+    // Render Railway Tracks (Gravel Ballast, Sleepers & Twin Steel Rails) at every Level Crossing & beneath every ROB
+    for (const rc of this.rails) {
+      const rz = rc.worldZ - this.traveled
+      if (rz + 10 < zNear || rz - 10 > FAR) continue
+      const b0 = Math.max(rz - 3.0, zNear)
+      const b1 = Math.min(rz + 3.0, FAR)
+      if (b1 <= b0) continue
+
+      // Crushed stone gravel ballast bed spanning far left & right
+      ctx.fillStyle = css(mixc([102, 96, 92], [58, 56, 58], this.rainAmt * 0.6))
+      ctx.beginPath()
+      quad(-72, 72, b0, b1)
+      ctx.fill()
+
+      // Concrete/timber railway sleepers (ties) spaced along the track
+      ctx.fillStyle = '#3f352f'
+      ctx.beginPath()
+      const t0 = Math.max(rz - 1.9, zNear)
+      const t1 = Math.min(rz + 1.9, FAR)
+      if (t1 > t0) {
+        for (let sxTie = -56; sxTie <= 56; sxTie += 1.6) {
+          quad(sxTie - 0.24, sxTie + 0.24, t0, t1)
+        }
+      }
+      ctx.fill()
+
+      // Twin metallic gleaming steel railway rails
+      ctx.fillStyle = '#cbd5e1'
+      ctx.beginPath()
+      for (const rOff of [-0.95, 0.95]) {
+        const ra0 = Math.max(rz + rOff - 0.12, zNear)
+        const ra1 = Math.min(rz + rOff + 0.12, FAR)
+        if (ra1 > ra0) quad(-72, 72, ra0, ra1)
+      }
+      ctx.fill()
+
+      // Warning yellow/black road rumble strips before Level Crossing gates
+      if (rc.type === 'gate') {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.85)'
+        ctx.beginPath()
+        for (const wOff of [-16, -13, -10.5]) {
+          const wa0 = rz + wOff
+          const wa1 = wa0 + 0.55
+          if (wa1 > zNear && wa0 < FAR) quad(-6.8, -0.45, Math.max(wa0, zNear), Math.min(wa1, FAR))
+        }
+        ctx.fill()
+      }
+
+      // If this is a Railway Overbridge (ROB), draw the Indian Railways Train passing BELOW the elevated bridge deck first!
+      if (rc.type === 'rob' && rc.trainActive && rz > zNear + 0.5 && rz < FAR) {
+        const ts = focal / rz
+        const tsx = cx + (rc.trainX - camX) * ts
+        const tsy = py(rz)
+        ctx.save()
+        ctx.globalAlpha = clamp(1 - (rz - 320) / 240, 0, 1)
+        ctx.translate(tsx, tsy)
+        ctx.scale(ts, ts)
+        this.drawTrain3D(ctx, rc, ts, night)
+        ctx.restore()
+      }
+    }
+
+    // Render Elevated 3D Road Over Bridge (ROB) Ramps & Viaduct Deck OVER the railway tracks!
+    for (const rc of this.rails) {
+      if (rc.type !== 'rob') continue
+      const centerRel = rc.worldZ - this.traveled
+      if (centerRel + ROB_HALF < zNear || centerRel - ROB_HALF > FAR) continue
+
+      const step = 4
+      // Draw far-to-near so nearer bridge deck segments & parapet walls cleanly occlude further ones
+      for (let dz = ROB_HALF - step; dz >= -ROB_HALF; dz -= step) {
+        let z0 = centerRel + dz
+        let z1 = centerRel + dz + step
+        if (z1 < zNear || z0 > FAR) continue
+        z0 = Math.max(z0, zNear)
+        z1 = Math.min(z1, FAR)
+        if (z1 <= z0) continue
+
+        const e0 = this.robElevationAt(this.traveled + z0)
+        const e1 = this.robElevationAt(this.traveled + z1)
+        const y0 = pyElev(z0, e0)
+        const y1 = pyElev(z1, e1)
+        const yg0 = py(z0)
+        const yg1 = py(z1)
+
+        // Concrete bridge side fascia / retaining embankment wall under the elevated deck
+        if (e0 > 0.1 || e1 > 0.1) {
+          const isOpenSpan = Math.abs(dz + step * 0.5) < 16
+          const wallBot0 = isOpenSpan ? pyElev(z0, Math.max(0, e0 - 1.55)) : yg0
+          const wallBot1 = isOpenSpan ? pyElev(z1, Math.max(0, e1 - 1.55)) : yg1
+          ctx.fillStyle = isOpenSpan ? '#475569' : '#64748b'
+          // Left fascia
+          ctx.beginPath()
+          ctx.moveTo(px(-7.45, z0), y0)
+          ctx.lineTo(px(-7.45, z1), y1)
+          ctx.lineTo(px(-7.45, z1), wallBot1)
+          ctx.lineTo(px(-7.45, z0), wallBot0)
+          ctx.closePath()
+          ctx.fill()
+          // Right fascia
+          ctx.beginPath()
+          ctx.moveTo(px(7.45, z0), y0)
+          ctx.lineTo(px(7.45, z1), y1)
+          ctx.lineTo(px(7.45, z1), wallBot1)
+          ctx.lineTo(px(7.45, z0), wallBot0)
+          ctx.closePath()
+          ctx.fill()
+        }
+
+        // Elevated ROB Asphalt Deck
+        const deckCol = mixc([70, 74, 84], [46, 50, 60], this.rainAmt)
+        ctx.fillStyle = css(deckCol)
+        ctx.beginPath()
+        ctx.moveTo(px(-7.25, z0), y0)
+        ctx.lineTo(px(7.25, z0), y0)
+        ctx.lineTo(px(7.25, z1), y1)
+        ctx.lineTo(px(-7.25, z1), y1)
+        ctx.closePath()
+        ctx.fill()
+
+        // Elevated Deck Lane Markings & Yellow Double Center Line
+        ctx.fillStyle = '#f2c230'
+        ctx.beginPath()
+        ctx.moveTo(px(-0.28, z0), y0)
+        ctx.lineTo(px(0.28, z0), y0)
+        ctx.lineTo(px(0.28, z1), y1)
+        ctx.lineTo(px(-0.28, z1), y1)
+        ctx.closePath()
+        ctx.fill()
+
+        if (Math.floor((dz + ROB_HALF) / step) % 2 === 0) {
+          ctx.fillStyle = 'rgba(248,250,252,0.88)'
+          for (const lx of [-3.5, 3.5]) {
+            ctx.beginPath()
+            ctx.moveTo(px(lx - 0.1, z0), y0)
+            ctx.lineTo(px(lx + 0.1, z0), y0)
+            ctx.lineTo(px(lx + 0.1, z1), y1)
+            ctx.lineTo(px(lx - 0.1, z1), y1)
+            ctx.closePath()
+            ctx.fill()
+          }
+        }
+
+        // Left & Right Concrete Jersey Parapet Safety Walls along the ROB edges
+        const pH = 1.15
+        const yp0 = pyElev(z0, e0 + pH)
+        const yp1 = pyElev(z1, e1 + pH)
+        const strip = Math.floor((dz + ROB_HALF) / step) % 2 === 0
+        for (const side of [-1, 1]) {
+          const ix = side * 7.15
+          const ox = side * 7.55
+          // Inner parapet face
+          ctx.fillStyle = strip ? '#cbd5e1' : '#94a3b8'
+          ctx.beginPath()
+          ctx.moveTo(px(ix, z0), y0)
+          ctx.lineTo(px(ix, z1), y1)
+          ctx.lineTo(px(ix, z1), yp1)
+          ctx.lineTo(px(ix, z0), yp0)
+          ctx.closePath()
+          ctx.fill()
+          // Top parapet coping cap
+          ctx.fillStyle = '#e2e8f0'
+          ctx.beginPath()
+          ctx.moveTo(px(ix, z0), yp0)
+          ctx.lineTo(px(ox, z0), yp0)
+          ctx.lineTo(px(ox, z1), yp1)
+          ctx.lineTo(px(ix, z1), yp1)
+          ctx.closePath()
+          ctx.fill()
+          // Glowing amber edge reflector along ROB parapet at night
+          if (night > 0.2 && strip) {
+            ctx.fillStyle = `rgba(251,191,36,${0.85 * night})`
+            ctx.fillRect(px(ix, z0) - 2, (y0 + yp0) * 0.5 - 1.5, 4, 3)
+          }
+        }
+      }
+    }
+
     // Cast 3D Overbridge Shadow Bands across the highway directly beneath every flyover
     const brgFirst = Math.max(0, Math.floor((this.traveled - 18 - BRIDGE_OFFSET) / BRIDGE_SPACING))
     const brgLast = Math.ceil((this.traveled + FAR - BRIDGE_OFFSET) / BRIDGE_SPACING)
@@ -1636,9 +2110,9 @@ export class DriveEngine {
         const hb = hash(k * 2.71 + side * 13.7)
         if (hb < 0.28) continue
         const worldZ = k * bldSpacing + hash(k * 5.13 + side * 3.1) * 12
-        // Keep clear near NPC stall, Diesel Pump, Overbridge abutments & Sideways Branch Roads
+        // Keep clear near NPC stall, Diesel Pump, Overbridges, Side Branches & Railway Gates / ROBs
         if (side === -1 && (Math.abs(worldZ - this.npcZ) < 38 || Math.abs(worldZ - this.pumpZ) < 42)) continue
-        if (this.isNearBridge(worldZ, 28) || this.isNearBranchMouth(worldZ, side, 22)) continue
+        if (this.isNearBridge(worldZ, 28) || this.isNearBranchMouth(worldZ, side, 22) || this.isNearRail(worldZ, 8)) continue
         const z = worldZ - tr
         if (z < zNear || z > FAR) continue
 
@@ -1718,7 +2192,7 @@ export class DriveEngine {
         // Avoid placing trees inside building/shop footprints, overbridges, or side branch roads
         const treeWorldZ = z + tr
         if (occupiedZ.some((o) => o.side === side && Math.abs(o.z - z) < 9.5)) continue
-        if (this.isNearBridge(treeWorldZ, 20) || this.isNearBranchMouth(treeWorldZ, side, 16)) continue
+        if (this.isNearBridge(treeWorldZ, 20) || this.isNearBranchMouth(treeWorldZ, side, 16) || this.isNearRail(treeWorldZ, 6)) continue
         const x = side * (12.5 + hash(k * 4.1 + side * 3) * 14)
         objs.push({ z, kind: hs > 0.9 ? 1 : 0, x, a: hash(k * 7.3 + side), b: 0 })
       }
@@ -1727,16 +2201,17 @@ export class DriveEngine {
       const worldZ = k * poleSp
       const z = worldZ - tr
       if (z <= zNear || z > FAR) continue
-      // Right-side highway street lamp (skip overbridge piers & branch mouths)
-      if (!this.isNearBridge(worldZ, 18) && !this.isNearBranchMouth(worldZ, 1, 14)) {
+      // Right-side highway street lamp (skip overbridges, branch mouths & railway zones)
+      if (!this.isNearBridge(worldZ, 18) && !this.isNearBranchMouth(worldZ, 1, 14) && !this.isNearRail(worldZ, 2)) {
         objs.push({ z, kind: 2, x: 8.35, a: 0, b: 1 })
       }
-      // Left-side highway street lamp (skip NPC stall, Diesel Pump, overbridge piers & branch mouths)
+      // Left-side highway street lamp
       if (
         Math.abs(worldZ - this.npcZ) >= 18 &&
         Math.abs(worldZ - this.pumpZ) >= 22 &&
         !this.isNearBridge(worldZ, 18) &&
-        !this.isNearBranchMouth(worldZ, -1, 14)
+        !this.isNearBranchMouth(worldZ, -1, 14) &&
+        !this.isNearRail(worldZ, 2)
       ) {
         objs.push({ z, kind: 2, x: -8.35, a: 0, b: -1 })
       }
@@ -1771,11 +2246,32 @@ export class DriveEngine {
       }
     }
 
-    // 3D Highway Overbridges (kind 14)
+    // 3D Highway Overbridges (kind 14 — skip if overlapping a railway crossing/ROB)
     for (let k = brgFirst; k <= brgLast; k++) {
-      const bz = k * BRIDGE_SPACING + BRIDGE_OFFSET - tr
+      const brgWorldZ = k * BRIDGE_SPACING + BRIDGE_OFFSET
+      if (this.isNearRail(brgWorldZ, 25)) continue
+      const bz = brgWorldZ - tr
       if (bz > zNear + 0.2 && bz < FAR) {
         objs.push({ z: bz, kind: 14, x: 0, a: k, b: 0 })
+      }
+    }
+
+    // Railway Level Crossing Gates (kind 16), Trains (kind 17), & ROB Entrance Gantries (kind 18)
+    for (let i = 0; i < this.rails.length; i++) {
+      const rc = this.rails[i]
+      if (rc.type === 'gate') {
+        const zNearGate = rc.worldZ - 5.2 - tr
+        const zFarGate = rc.worldZ + 5.2 - tr
+        const zTrain = rc.worldZ - tr
+        if (zFarGate > zNear && zFarGate < FAR) objs.push({ z: zFarGate, kind: 16, x: 0, a: i, b: 1 })
+        if (rc.trainActive && zTrain > zNear && zTrain < FAR) {
+          objs.push({ z: zTrain, kind: 17, x: rc.trainX, a: i, b: 0 })
+        }
+        if (zNearGate > zNear && zNearGate < FAR) objs.push({ z: zNearGate, kind: 16, x: 0, a: i, b: 0 })
+      } else {
+        // ROB entrance overhead gantry sign right at the foot of the ramp
+        const zGantry = rc.worldZ - ROB_HALF - 4 - tr
+        if (zGantry > zNear && zGantry < FAR) objs.push({ z: zGantry, kind: 18, x: 0, a: i, b: 0 })
       }
     }
 
@@ -1817,8 +2313,10 @@ export class DriveEngine {
     for (const o of objs) {
       const s = focal / o.z
       const sx = cx + (o.x - camX) * s
-      const sy = horizon + camH * s
-      if (o.kind !== 14 && (sx < -s * 18 || sx > W + s * 18)) continue
+      const objElev = o.kind === 10 ? this.robElevationAt(this.vehicles[o.a].z) : 0
+      const sy = horizon + (camH - objElev) * s
+      const neverCull = o.kind === 14 || o.kind === 16 || o.kind === 17 || o.kind === 18
+      if (!neverCull && (sx < -s * 18 || sx > W + s * 18)) continue
       const fade = clamp(1 - (o.z - 320) / 240, 0, 1)
       if (fade <= 0) continue
       ctx.globalAlpha = fade
@@ -1876,6 +2374,21 @@ export class DriveEngine {
         case 15:
           this.drawBranchSign(ctx, o.a, s)
           break
+        case 16: {
+          const rc = this.rails[o.a]
+          if (rc) this.drawRailwayGate3D(ctx, rc, o.b === 0, s, night, sx, sy, lights)
+          break
+        }
+        case 17: {
+          const rc = this.rails[o.a]
+          if (rc) this.drawTrain3D(ctx, rc, s, night)
+          break
+        }
+        case 18: {
+          const rc = this.rails[o.a]
+          if (rc) this.drawRobGantry(ctx, rc, s, night, sx, sy, lights)
+          break
+        }
         case 10: {
           const v = this.vehicles[o.a]
           this.drawVehicle(ctx, v, s, night)
@@ -2034,8 +2547,30 @@ export class DriveEngine {
       this.drawChaseTruck(ctx, night, sky.light)
     }
 
+    // Prominent Railway Gate / ROB Status Banner
+    if (this.started && this.railBanner) {
+      ctx.save()
+      ctx.font = `900 ${Math.max(11, Math.min(15, H * 0.02))}px ui-sans-serif, system-ui, sans-serif`
+      const text = this.railBanner
+      const tw = ctx.measureText(text).width + 28
+      const bx = W / 2
+      const by = H * 0.19
+      ctx.fillStyle = 'rgba(10,8,16,0.86)'
+      ctx.beginPath()
+      ctx.roundRect(bx - tw / 2, by - 15, tw, 30, 15)
+      ctx.fill()
+      ctx.strokeStyle = this.railBannerColor
+      ctx.lineWidth = 2
+      ctx.stroke()
+      ctx.fillStyle = this.railBannerColor
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(text, bx, by + 0.5)
+      ctx.restore()
+    }
+
     // Subtle live Off-Road / Side Highway Branch indicator pill when off the main NH-19 asphalt
-    if (this.started && this.surface !== 'highway' && this.surfaceLabel) {
+    if (this.started && this.surface !== 'highway' && this.surfaceLabel && !this.railBanner) {
       ctx.save()
       ctx.font = `800 ${Math.max(10, Math.min(13, H * 0.017))}px ui-sans-serif, system-ui, sans-serif`
       const text = this.surfaceLabel
@@ -2597,6 +3132,393 @@ export class DriveEngine {
     } else {
       ctx.fillStyle = '#cbd5e1'
       ctx.fillRect(armX - 0.32, armY + 0.04, 0.64, 0.06)
+    }
+  }
+
+  private drawRailwayGate3D(
+    ctx: CanvasRenderingContext2D,
+    rc: RailCrossing,
+    isNear: boolean,
+    s: number,
+    night: number,
+    sx: number,
+    sy: number,
+    lights: Light[],
+  ) {
+    const close = rc.gateClose // 0 = open upright, 1 = closed horizontally across road
+    const flash = Math.sin(this.frame * 0.32) > 0
+    const warningOn = rc.state !== 'open'
+
+    // Yellow & red Indian Railways Gateman Cabin on the left side (near gate only)
+    if (isNear) {
+      const cxCab = -11.4
+      ctx.fillStyle = 'rgba(0,0,0,0.38)'
+      ctx.beginPath()
+      ctx.ellipse(cxCab, 0.05, 2.2, 0.45, 0, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#fde047'
+      ctx.fillRect(cxCab - 1.7, -3.1, 3.4, 3.1)
+      ctx.fillStyle = '#dc2626'
+      ctx.fillRect(cxCab - 1.7, -1.05, 3.4, 1.05)
+      ctx.fillStyle = '#475569'
+      ctx.fillRect(cxCab - 1.95, -3.35, 3.9, 0.3)
+      // Cabin window
+      ctx.fillStyle = night > 0.2 ? '#fef9c3' : '#1e293b'
+      ctx.fillRect(cxCab - 1.1, -2.55, 2.2, 1.05)
+      ctx.strokeStyle = '#78350f'
+      ctx.lineWidth = 0.07
+      ctx.strokeRect(cxCab - 1.1, -2.55, 2.2, 1.05)
+      if (s > 2.4) {
+        ctx.fillStyle = '#ffffff'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        textM(ctx, rc.name.split('•')[0].trim(), cxCab, -0.52, 0.26, s)
+      }
+      // Gateman standing outside holding red/green signal flag
+      ctx.fillStyle = '#1e3a8a'
+      ctx.fillRect(-9.2, -0.82, 0.16, 0.82)
+      ctx.fillRect(-9.0, -0.82, 0.16, 0.82)
+      ctx.fillStyle = '#f97316'
+      ctx.fillRect(-9.24, -1.45, 0.44, 0.68)
+      ctx.fillStyle = '#d69e72'
+      ctx.beginPath()
+      ctx.arc(-9.02, -1.62, 0.16, 0, Math.PI * 2)
+      ctx.fill()
+      // Signal flag (Red when closed, Green when open)
+      ctx.strokeStyle = '#e5e7eb'
+      ctx.lineWidth = 0.05
+      ctx.beginPath()
+      ctx.moveTo(-8.78, -1.3)
+      ctx.lineTo(-8.35, -2.0)
+      ctx.stroke()
+      ctx.fillStyle = warningOn ? '#ef4444' : '#22c55e'
+      ctx.fillRect(-8.35, -2.0, 0.55, 0.36)
+    }
+
+    // Left & Right Motorized Gate Pedestals, Crossbuck X Signs, Flashing Red Lights & Boom Arms
+    for (const side of [-1, 1]) {
+      const pxPost = side * 7.85
+      // Concrete & steel gate winch housing
+      ctx.fillStyle = '#334155'
+      ctx.fillRect(pxPost - 0.38, -1.4, 0.76, 1.4)
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(pxPost - 0.32, -1.2, 0.64, 0.9)
+      ctx.fillStyle = '#18181b'
+      ctx.fillRect(pxPost - 0.32, -0.88, 0.64, 0.24)
+
+      // Tall Crossbuck Signal Pole with Alternating Flashing Red Lamps
+      const sigX = side * 8.65
+      ctx.fillStyle = '#e2e8f0'
+      ctx.fillRect(sigX - 0.09, -4.3, 0.18, 4.3)
+      ctx.fillStyle = '#18181b'
+      for (let y = -0.6; y > -3.8; y -= 0.75) ctx.fillRect(sigX - 0.09, y, 0.18, 0.3)
+
+      // St. Andrew's Crossbuck X Sign
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 0.24
+      ctx.beginPath()
+      ctx.moveTo(sigX - 0.68, -4.15)
+      ctx.lineTo(sigX + 0.68, -3.25)
+      ctx.moveTo(sigX + 0.68, -4.15)
+      ctx.lineTo(sigX - 0.68, -3.25)
+      ctx.stroke()
+      ctx.strokeStyle = '#dc2626'
+      ctx.lineWidth = 0.08
+      ctx.stroke()
+
+      // Twin Red Railway Warning Lights (alternating left/right flash)
+      ctx.fillStyle = '#18181b'
+      ctx.fillRect(sigX - 0.62, -3.02, 1.24, 0.4)
+      const leftLit = warningOn && flash
+      const rightLit = warningOn && !flash
+      ctx.fillStyle = leftLit ? '#ff2424' : '#450a0a'
+      ctx.beginPath()
+      ctx.arc(sigX - 0.32, -2.82, 0.14, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = rightLit ? '#ff2424' : '#450a0a'
+      ctx.beginPath()
+      ctx.arc(sigX + 0.32, -2.82, 0.14, 0, Math.PI * 2)
+      ctx.fill()
+
+      if (warningOn && s > 2.0) {
+        const litX = sigX + (leftLit ? -0.32 : 0.32)
+        lights.push({ x: sx + litX * s, y: sy - 2.82 * s, r: clamp(s * 0.9, 5, 32), c: '255,40,35', a: 0.85 })
+      }
+
+      // Rotating Yellow & Black Striped Boom Barrier Arm spanning halfway across the road (7.6m)
+      ctx.save()
+      ctx.translate(pxPost, -1.18)
+      // When close = 1 -> angle = 0 (horizontal across road); when close = 0 -> tilted 82° upright
+      const angle = (1 - close) * (Math.PI * 0.45) * side
+      ctx.rotate(angle)
+      const dirIn = -side
+      const armLen = 7.75
+      // Counterweight tail on outer side
+      ctx.fillStyle = '#ef4444'
+      ctx.fillRect(-dirIn * 0.1, -0.18, -dirIn * 1.15, 0.36)
+      // Main striped boom beam
+      const stripes = 11
+      const segW = armLen / stripes
+      for (let k = 0; k < stripes; k++) {
+        ctx.fillStyle = k % 2 === 0 ? '#facc15' : '#18181b'
+        const x0 = dirIn * k * segW
+        ctx.fillRect(Math.min(x0, x0 + dirIn * segW), -0.13, segW + 0.02, 0.26)
+      }
+      // Red/white safety hanging skirt under boom arm
+      if (close > 0.3) {
+        ctx.strokeStyle = 'rgba(239,68,68,0.8)'
+        ctx.lineWidth = 0.045
+        for (let k = 1; k < stripes; k += 2) {
+          const sxSkirt = dirIn * k * segW
+          ctx.beginPath()
+          ctx.moveTo(sxSkirt, 0.13)
+          ctx.lineTo(sxSkirt, 0.72)
+          ctx.stroke()
+        }
+      }
+      // Center Red STOP disc & LEDs on the boom arm
+      if (warningOn) {
+        ctx.fillStyle = flash ? '#ff2424' : '#991b1b'
+        ctx.beginPath()
+        ctx.arc(dirIn * armLen * 0.52, 0, 0.3, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 0.05
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+  }
+
+  private drawTrain3D(ctx: CanvasRenderingContext2D, rc: RailCrossing, s: number, night: number) {
+    const dir = rc.dir // 1 = moving left-to-right (loco nose on right), -1 = moving right-to-left (loco nose on left)
+    const isRaj = rc.trainStyle === 'rajdhani'
+    const coachCount = 7
+    const locoLen = 15.5
+    const coachLen = 11.2
+    const gap = 0.5
+    const trainH = 3.95
+
+    ctx.save()
+    // Flip horizontally if moving right-to-left so we draw nose at x = 0 and coaches trailing to negative X
+    ctx.scale(dir, 1)
+
+    // Long grounded shadow under entire train
+    ctx.fillStyle = 'rgba(0,0,0,0.48)'
+    ctx.fillRect(-TRAIN_LEN, -0.1, TRAIN_LEN + 0.6, 0.28)
+
+    // ===== 1. INDIAN RAILWAYS WAP-7 / WDP-4 EXPRESS LOCOMOTIVE (x from -locoLen to 0) =====
+    // Steel wheel bogies & chassis
+    ctx.fillStyle = '#18181b'
+    ctx.fillRect(-locoLen + 0.5, -0.78, locoLen - 1.0, 0.5)
+    for (const wx of [-13.2, -11.6, -10.0, -4.6, -3.0, -1.4]) {
+      ctx.fillStyle = '#09090b'
+      ctx.beginPath()
+      ctx.arc(wx, -0.36, 0.38, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#64748b'
+      ctx.beginPath()
+      ctx.arc(wx, -0.36, 0.16, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    // Front red/yellow cowcatcher (cattle guard)
+    ctx.fillStyle = '#dc2626'
+    ctx.beginPath()
+    ctx.moveTo(-0.6, -0.82)
+    ctx.lineTo(0.45, -0.22)
+    ctx.lineTo(-0.6, -0.22)
+    ctx.closePath()
+    ctx.fill()
+
+    // Main WAP-7 Locomotive Body (White/Light Grey with Red & Yellow Livery Band)
+    const locoG = ctx.createLinearGradient(0, -trainH, 0, -0.78)
+    locoG.addColorStop(0, isRaj ? '#f8fafc' : '#e2e8f0')
+    locoG.addColorStop(0.55, isRaj ? '#e2e8f0' : '#cbd5e1')
+    locoG.addColorStop(1, '#94a3b8')
+    ctx.fillStyle = locoG
+    ctx.beginPath()
+    ctx.moveTo(-locoLen, -0.78)
+    ctx.lineTo(-locoLen, -trainH)
+    ctx.lineTo(-1.8, -trainH)
+    ctx.lineTo(0.15, -2.55)
+    ctx.lineTo(0.2, -0.78)
+    ctx.closePath()
+    ctx.fill()
+
+    // Iconic Red & Yellow Indian Railways Waist Stripe
+    ctx.fillStyle = '#dc2626'
+    ctx.fillRect(-locoLen, -2.15, locoLen + 0.12, 0.52)
+    ctx.fillStyle = '#facc15'
+    ctx.fillRect(-locoLen, -1.65, locoLen + 0.12, 0.14)
+
+    // Roof Pantograph & Overhead Equipment Insulators
+    ctx.strokeStyle = '#334155'
+    ctx.lineWidth = 0.09
+    ctx.beginPath()
+    ctx.moveTo(-11.5, -trainH)
+    ctx.lineTo(-10.6, -trainH - 0.85)
+    ctx.lineTo(-11.8, -trainH - 1.35)
+    ctx.moveTo(-12.5, -trainH - 1.35)
+    ctx.lineTo(-11.1, -trainH - 1.35)
+    ctx.stroke()
+
+    // Driver Cab Windshield & Side Louvres
+    ctx.fillStyle = '#0f172a'
+    ctx.beginPath()
+    ctx.moveTo(-2.4, -3.5)
+    ctx.lineTo(-1.25, -3.5)
+    ctx.lineTo(-0.4, -2.45)
+    ctx.lineTo(-2.4, -2.45)
+    ctx.closePath()
+    ctx.fill()
+    ctx.fillStyle = '#475569'
+    for (let lx = -13.5; lx < -4.2; lx += 1.2) ctx.fillRect(lx, -3.25, 0.85, 0.85)
+
+    // Bright Glowing Locomotive Headlight + Forward Cone Beam
+    ctx.fillStyle = '#fffbeb'
+    ctx.beginPath()
+    ctx.arc(0.05, -2.7, 0.24, 0, Math.PI * 2)
+    ctx.fill()
+    const beamG = ctx.createLinearGradient(0.1, -2.7, 14, -2.1)
+    beamG.addColorStop(0, `rgba(255,248,205,${night > 0.2 ? 0.65 : 0.25})`)
+    beamG.addColorStop(1, 'rgba(255,248,205,0)')
+    ctx.fillStyle = beamG
+    ctx.beginPath()
+    ctx.moveTo(0.1, -2.9)
+    ctx.lineTo(14, -4.4)
+    ctx.lineTo(14, -0.3)
+    ctx.lineTo(0.1, -2.5)
+    ctx.closePath()
+    ctx.fill()
+
+    if (s > 2.2) {
+      ctx.save()
+      ctx.scale(dir, 1) // keep text un-mirrored
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      textM(ctx, 'INDIAN RAILWAYS • WAP-7', -7.5 * dir, -1.9, 0.34, s)
+      ctx.restore()
+    }
+
+    // ===== 2. 7 LHB RAJDHANI / BLUE ICF PASSENGER COACHES =====
+    const bodyTop = isRaj ? '#dc2626' : '#1d4ed8'
+    const bodyBot = isRaj ? '#991b1b' : '#1e3a8a'
+    const stripeCol = isRaj ? '#e2e8f0' : '#93c5fd'
+
+    for (let c = 0; c < coachCount; c++) {
+      const cxEnd = -locoLen - gap - c * (coachLen + gap)
+      const cxStart = cxEnd - coachLen
+
+      // Black Accordion Vestibule Connector
+      ctx.fillStyle = '#18181b'
+      ctx.fillRect(cxEnd, -3.55, gap + 0.08, 2.75)
+
+      // Coach Bogies & Wheels
+      ctx.fillStyle = '#18181b'
+      ctx.fillRect(cxStart + 0.4, -0.75, coachLen - 0.8, 0.42)
+      for (const wx of [cxStart + 1.5, cxStart + 2.7, cxEnd - 2.7, cxEnd - 1.5]) {
+        ctx.fillStyle = '#09090b'
+        ctx.beginPath()
+        ctx.arc(wx, -0.34, 0.34, 0, Math.PI * 2)
+        ctx.fill()
+      }
+
+      // Main Coach Body with 3D Metallic Shading
+      const cg = ctx.createLinearGradient(0, -trainH, 0, -0.75)
+      cg.addColorStop(0, '#cbd5e1')
+      cg.addColorStop(0.16, bodyTop)
+      cg.addColorStop(0.75, bodyBot)
+      cg.addColorStop(1, '#334155')
+      ctx.fillStyle = cg
+      ctx.beginPath()
+      ctx.roundRect(cxStart, -trainH + 0.08, coachLen, trainH - 0.83, 0.14)
+      ctx.fill()
+
+      // Window Band Stripe
+      ctx.fillStyle = stripeCol
+      ctx.fillRect(cxStart + 0.08, -2.95, coachLen - 0.16, 1.02)
+
+      // Entry Doors at Both Ends of Coach
+      ctx.fillStyle = bodyBot
+      ctx.fillRect(cxStart + 0.35, -3.3, 0.82, 2.48)
+      ctx.fillRect(cxEnd - 1.17, -3.3, 0.82, 2.48)
+
+      // Row of Passenger Windows (glowing warm yellow at dusk/night!)
+      for (let wIdx = 0; wIdx < 7; wIdx++) {
+        const wx = cxStart + 1.55 + wIdx * 1.18
+        const lit = night > 0.22
+        ctx.fillStyle = lit ? '#fef08a' : '#1e293b'
+        ctx.beginPath()
+        ctx.roundRect(wx, -2.8, 0.86, 0.72, 0.08)
+        ctx.fill()
+        if (!lit) {
+          ctx.fillStyle = 'rgba(255,255,255,0.22)'
+          ctx.fillRect(wx + 0.1, -2.74, 0.24, 0.58)
+        }
+      }
+
+      // Iconic Yellow 'X' Marking on the Tail of the Last Coach
+      if (c === coachCount - 1) {
+        ctx.strokeStyle = '#facc15'
+        ctx.lineWidth = 0.18
+        ctx.beginPath()
+        ctx.moveTo(cxStart + 0.15, -3.1)
+        ctx.lineTo(cxStart + 0.95, -1.2)
+        ctx.moveTo(cxStart + 0.95, -3.1)
+        ctx.lineTo(cxStart + 0.15, -1.2)
+        ctx.stroke()
+      }
+    }
+
+    ctx.restore()
+  }
+
+  private drawRobGantry(
+    ctx: CanvasRenderingContext2D,
+    rc: RailCrossing,
+    s: number,
+    night: number,
+    sx: number,
+    sy: number,
+    lights: Light[],
+  ) {
+    // Tall Steel Highway Overhead Arch Gantry right before the Railway Overbridge (ROB) ramp
+    const h = 7.4
+    for (const side of [-1, 1]) {
+      const gx = side * 8.1
+      ctx.fillStyle = '#94a3b8'
+      ctx.fillRect(gx - 0.24, -h, 0.48, h)
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(gx - 0.26, -1.5, 0.52, 1.1)
+      ctx.fillStyle = '#18181b'
+      ctx.fillRect(gx - 0.26, -1.1, 0.52, 0.26)
+    }
+    ctx.fillStyle = '#cbd5e1'
+    ctx.fillRect(-8.3, -h, 16.6, 0.45)
+
+    // Large Green NHAI Directional Board announcing the Railway Overbridge (No Wait!)
+    ctx.fillStyle = '#0f6a3c'
+    ctx.beginPath()
+    ctx.roundRect(-6.8, -h - 1.35, 13.6, 2.05, 0.18)
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 0.1
+    ctx.stroke()
+
+    if (night > 0.18 && s > 1.8) {
+      for (const lx of [-3.6, 3.6]) {
+        lights.push({ x: sx + lx * s, y: sy - (h + 1.3) * s, r: clamp(s * 0.85, 5, 24), c: '255,250,220', a: 0.5 })
+      }
+    }
+
+    if (s > 1.6) {
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      textM(ctx, rc.name, 0, -h - 0.62, 0.52, s)
+      ctx.fillStyle = '#fde047'
+      textM(ctx, '↑ FLYOVER OVER RAILWAY TRACKS • NO WAIT ↑', 0, -h + 0.16, 0.34, s)
     }
   }
 

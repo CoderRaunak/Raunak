@@ -55,6 +55,9 @@ class AudioEngine {
   private rainGain: GainNode | null = null
   private fuelSrc: AudioBufferSourceNode | null = null
   private fuelGain: GainNode | null = null
+  private trainSrc: AudioBufferSourceNode | null = null
+  private trainGain: GainNode | null = null
+  private trainLfo: OscillatorNode | null = null
   private revTimer: ReturnType<typeof setInterval> | null = null
   private radioTimer: ReturnType<typeof setInterval> | null = null
   private radioStep = 0
@@ -677,6 +680,109 @@ class AudioEngine {
       } catch {}
       this.fuelSrc = null
       this.fuelGain = null
+    }
+  }
+
+  /** Iconic Indian Railways level crossing metallic warning bell (ting-ting) */
+  playCrossingBell(vol = 0.22) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const t = ctx.currentTime + 0.01
+    for (const [freq, amp] of [
+      [1480, 0.7],
+      [2980, 0.35],
+      [4420, 0.18],
+    ] as [number, number][]) {
+      const o = ctx.createOscillator()
+      const g = ctx.createGain()
+      o.type = 'sine'
+      o.frequency.setValueAtTime(freq, t)
+      g.gain.setValueAtTime(vol * amp, t)
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.38)
+      o.connect(g)
+      g.connect(this.sfx)
+      o.start(t)
+      o.stop(t + 0.4)
+    }
+  }
+
+  /** Classic Indian Railways dual-tone WAP-7 / WDP-4 locomotive horn blast */
+  playTrainHorn(vol = 0.26) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const t = ctx.currentTime + 0.02
+    const dur = 1.15
+    for (const [freq, amp] of [
+      [277.2, 0.52],
+      [349.2, 0.48],
+      [554.4, 0.22],
+    ] as [number, number][]) {
+      const o = ctx.createOscillator()
+      const lp = ctx.createBiquadFilter()
+      const g = ctx.createGain()
+      o.type = 'sawtooth'
+      o.frequency.setValueAtTime(freq, t)
+      lp.type = 'lowpass'
+      lp.frequency.value = 1350
+      g.gain.setValueAtTime(0.001, t)
+      g.gain.linearRampToValueAtTime(vol * amp, t + 0.09)
+      g.gain.setValueAtTime(vol * amp * 0.92, t + dur - 0.18)
+      g.gain.exponentialRampToValueAtTime(0.0008, t + dur)
+      o.connect(lp)
+      lp.connect(g)
+      g.connect(this.sfx)
+      o.start(t)
+      o.stop(t + dur + 0.05)
+    }
+  }
+
+  /** Continuous rhythmic Indian Railways track rumble & chugging scaled by proximity (0..1) */
+  setTrainRumble(amount: number) {
+    const ctx = this.ctx
+    if (!ctx || !this.noise) return
+    const lvl = Math.max(0, Math.min(1, amount))
+    if (lvl > 0.02 && !this.trainSrc) {
+      const src = ctx.createBufferSource()
+      src.buffer = this.noise
+      src.loop = true
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 260
+      const chugGain = ctx.createGain()
+      chugGain.gain.value = 0.65
+      const lfo = ctx.createOscillator()
+      const lfoAmp = ctx.createGain()
+      lfo.type = 'sine'
+      lfo.frequency.value = 5.4
+      lfoAmp.gain.value = 0.35
+      lfo.connect(lfoAmp)
+      lfoAmp.connect(chugGain.gain)
+
+      const master = ctx.createGain()
+      master.gain.value = 0.001
+      src.connect(lp)
+      lp.connect(chugGain)
+      chugGain.connect(master)
+      master.connect(this.sfx)
+      src.start()
+      lfo.start()
+      this.trainSrc = src
+      this.trainGain = master
+      this.trainLfo = lfo
+    }
+    if (this.trainGain) {
+      this.trainGain.gain.setTargetAtTime(lvl * 0.36, ctx.currentTime, 0.12)
+    }
+    if (lvl <= 0.01 && this.trainSrc) {
+      try {
+        this.trainSrc.stop()
+        this.trainSrc.disconnect()
+        this.trainLfo?.stop()
+        this.trainLfo?.disconnect()
+      } catch {}
+      this.trainSrc = null
+      this.trainGain = null
+      this.trainLfo = null
     }
   }
 
