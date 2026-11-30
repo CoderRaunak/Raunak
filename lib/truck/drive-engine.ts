@@ -317,8 +317,23 @@ export class DriveEngine {
     if (any) audio.chirp()
   }
 
+  private povCamH() {
+    if (this.pov === 'hood') return 1.48
+    if (this.pov === 'chase') return 3.95
+    return CAM_H
+  }
+
+  private povHorizonRatio() {
+    if (this.pov === 'hood') return 0.37
+    if (this.pov === 'chase') return 0.34
+    return LAYOUT.horizon
+  }
+
   private hoodEdge(x: number) {
     const u = (x - this.w / 2) / (this.w / 2)
+    if (this.pov === 'hood') {
+      return this.h * 0.855 + u * u * this.h * 0.035
+    }
     return this.h * LAYOUT.hood + u * u * this.h * 0.045
   }
 
@@ -660,9 +675,12 @@ export class DriveEngine {
     const sf = clamp(this.speed / 80, 0, 1)
     const shakeY = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 6 : 0
     const bob = Math.sin(this.traveled * 0.8) * 1.2 * sf + shakeY
-    const horizon = H * LAYOUT.horizon + bob
-    const cx = W / 2 - this.steer * W * 0.03
-    const focal = Math.min(Math.max(H * 0.85, W * 0.45), W * 1.1)
+    const camH = this.povCamH()
+    const horizon = H * this.povHorizonRatio() + bob * (this.pov === 'chase' ? 0.55 : 1)
+    const speedFov = clamp(Math.abs(this.speed) / 135, 0, 1)
+    const fovScale = this.pov === 'hood' ? 0.86 - speedFov * 0.06 : this.pov === 'chase' ? 0.92 - speedFov * 0.05 : 1
+    const cx = W / 2 - this.steer * W * (this.pov === 'chase' ? 0.045 : 0.03)
+    const focal = Math.min(Math.max(H * 0.85, W * 0.45), W * 1.1) * fovScale
     const camX = this.camX
     const greyMix = this.rainAmt * 0.55
     const grey: RGB = [120, 128, 140]
@@ -841,9 +859,9 @@ export class DriveEngine {
     ctx.fillStyle = gg
     ctx.fillRect(0, horizon, W, H - horizon)
 
-    const zNear = Math.max(1.2, (CAM_H * focal) / (H - horizon + 2))
+    const zNear = Math.max(1.2, (camH * focal) / (H - horizon + 2))
     const px = (x: number, z: number) => cx + ((x - camX) * focal) / z
-    const py = (z: number) => horizon + (CAM_H * focal) / z
+    const py = (z: number) => horizon + (camH * focal) / z
 
     const quad = (xa: number, xb: number, z0: number, z1: number) => {
       const y0 = py(z0)
@@ -1018,7 +1036,7 @@ export class DriveEngine {
     for (const o of objs) {
       const s = focal / o.z
       const sx = cx + (o.x - camX) * s
-      const sy = horizon + CAM_H * s
+      const sy = horizon + camH * s
       if (sx < -s * 14 || sx > W + s * 14) continue
       const fade = clamp(1 - (o.z - 320) / 240, 0, 1)
       if (fade <= 0) continue
@@ -1084,10 +1102,8 @@ export class DriveEngine {
 
     if (this.pov !== 'chase') {
       this.drawHood(ctx, night)
-    } else {
-      this.drawChaseTruck(ctx, night)
+      for (const b of this.birds) this.drawBird(ctx, b)
     }
-    for (const b of this.birds) this.drawBird(ctx, b)
 
     const dark = (1 - sky.light) * 0.78 + this.rainAmt * 0.12
     if (dark > 0.01) {
@@ -1100,21 +1116,44 @@ export class DriveEngine {
       ctx.fillRect(0, 0, W, H)
     }
 
+    // Realistic twin headlight beams projected onto the road (no harsh horizontal cutoff!)
     if (night > 0.15) {
+      ctx.save()
       ctx.globalCompositeOperation = 'lighter'
-      const hy = this.hoodEdge(cx)
-      const farZ = 55
-      const cone = ctx.createLinearGradient(0, hy, 0, py(farZ))
-      cone.addColorStop(0, `rgba(255,236,190,${0.32 * night})`)
-      cone.addColorStop(1, 'rgba(255,236,190,0)')
-      ctx.fillStyle = cone
-      ctx.beginPath()
-      ctx.moveTo(cx - W * 0.42, hy + 4)
-      ctx.lineTo(cx + W * 0.42, hy + 4)
-      ctx.lineTo(px(camX + 5, farZ), py(farZ))
-      ctx.lineTo(px(camX - 5, farZ), py(farZ))
-      ctx.closePath()
-      ctx.fill()
+      const farZ = 65
+      const farY = py(farZ)
+      const nearZ = this.pov === 'chase' ? 11.5 : zNear + 0.5
+      const nearY = this.pov === 'chase' ? py(nearZ) : this.hoodEdge(cx) + 18
+
+      for (const side of [-1, 1]) {
+        const startX = this.pov === 'chase' ? px(camX + side * 0.95, nearZ) : cx + side * W * (this.pov === 'hood' ? 0.24 : 0.28)
+        const endX = px(camX + side * 2.6, farZ)
+        const spreadNear = this.pov === 'chase' ? W * 0.035 : W * 0.14
+        const spreadFar = W * 0.14
+
+        const beam = ctx.createLinearGradient(startX, nearY, endX, farY)
+        beam.addColorStop(0, `rgba(255,244,205,${(this.pov === 'chase' ? 0.42 : 0.34) * night})`)
+        beam.addColorStop(0.45, `rgba(255,236,180,${0.2 * night})`)
+        beam.addColorStop(1, 'rgba(255,232,165,0)')
+        ctx.fillStyle = beam
+        ctx.beginPath()
+        ctx.moveTo(startX - spreadNear, nearY)
+        ctx.lineTo(startX + spreadNear, nearY)
+        ctx.lineTo(endX + spreadFar, farY)
+        ctx.lineTo(endX - spreadFar, farY)
+        ctx.closePath()
+        ctx.fill()
+      }
+
+      // Soft central road illumination pool
+      const poolY = this.pov === 'chase' ? py(16) : nearY - H * 0.08
+      const poolR = W * 0.34
+      const pool = ctx.createRadialGradient(cx, poolY, 0, cx, poolY, poolR)
+      pool.addColorStop(0, `rgba(255,238,188,${0.18 * night})`)
+      pool.addColorStop(1, 'rgba(255,238,188,0)')
+      ctx.fillStyle = pool
+      ctx.fillRect(cx - poolR, poolY - poolR, poolR * 2, poolR * 2)
+
       for (const l of lights) {
         const r = l.r * (2.5 + night * 2)
         const rg = ctx.createRadialGradient(l.x, l.y, 0, l.x, l.y, r)
@@ -1123,7 +1162,12 @@ export class DriveEngine {
         ctx.fillStyle = rg
         ctx.fillRect(l.x - r, l.y - r, r * 2, r * 2)
       }
-      ctx.globalCompositeOperation = 'source-over'
+      ctx.restore()
+    }
+
+    // Draw 3rd-Person Chase Truck AFTER the road headlights & night wash so it has true 3D lighting & glowing tail lights
+    if (this.pov === 'chase') {
+      this.drawChaseTruck(ctx, night, sky.light)
     }
 
     ctx.font = `600 ${Math.max(11, Math.min(14, H * 0.018))}px ui-sans-serif, system-ui`
@@ -1144,8 +1188,8 @@ export class DriveEngine {
     }
 
     if (this.rainAmt > 0.02) {
-      const top = H * 0.08
-      const bottom = H * LAYOUT.hood
+      const top = this.pov === 'cabin' ? H * 0.08 : 0
+      const bottom = this.pov === 'cabin' ? H * LAYOUT.hood : H
       ctx.strokeStyle = `rgba(210,220,240,${0.35 * this.rainAmt})`
       ctx.lineWidth = 1
       ctx.beginPath()
@@ -1208,7 +1252,8 @@ export class DriveEngine {
     ctx.lineTo(W, H)
     ctx.closePath()
     const top = this.hoodEdge(W / 2)
-    const hg = ctx.createLinearGradient(0, top, 0, H * LAYOUT.dash)
+    const hoodBottom = this.pov === 'hood' ? H : H * LAYOUT.dash
+    const hg = ctx.createLinearGradient(0, top, 0, hoodBottom)
     hg.addColorStop(0, '#ef4444')
     hg.addColorStop(0.22, '#c8102e')
     hg.addColorStop(0.65, '#8a0a1e')
@@ -1463,70 +1508,229 @@ export class DriveEngine {
     }
   }
 
-  private drawChaseTruck(ctx: CanvasRenderingContext2D, night: number) {
+  private drawChaseTruck(ctx: CanvasRenderingContext2D, night: number, light: number) {
     const W = this.w
     const H = this.h
-    const tx = W * 0.5 + this.steer * W * 0.05
-    const ty = H * 0.84 + Math.sin(this.frame * 0.35) * (Math.abs(this.speed) > 2 ? 1.8 : 0.3)
-    const tw = Math.min(260, W * 0.34)
-    const th = tw * 0.72
+    const moving = Math.abs(this.speed) > 1.5
+    const bounce = Math.sin(this.frame * 0.42) * (moving ? 2.2 : 0.35)
+    const tx = W * 0.5 + this.steer * W * 0.065
+    const ty = H * 0.855 + bounce
+    const tw = Math.min(295, Math.max(175, W * 0.25))
+    const th = tw * 0.78
+
+    // 3D perspective foreshortening toward the vanishing point
+    const sideSkew = -this.steer * tw * 0.22
+    const roofDepthY = th * 0.34
+    const roofShrink = 0.16
 
     ctx.save()
-    // Ground shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.45)'
+
+    // Soft grounded ambient-occlusion shadow under truck
+    const shG = ctx.createRadialGradient(tx, ty + th * 0.22, tw * 0.1, tx, ty + th * 0.22, tw * 0.68)
+    shG.addColorStop(0, 'rgba(0,0,0,0.72)')
+    shG.addColorStop(0.65, 'rgba(0,0,0,0.38)')
+    shG.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.fillStyle = shG
     ctx.beginPath()
-    ctx.ellipse(tx, ty + th * 0.2, tw * 0.58, th * 0.14, 0, 0, Math.PI * 2)
+    ctx.ellipse(tx, ty + th * 0.22, tw * 0.68, th * 0.16, 0, 0, Math.PI * 2)
     ctx.fill()
 
-    // Rear wheels
-    ctx.fillStyle = '#111114'
-    ctx.fillRect(tx - tw * 0.44, ty + th * 0.02, tw * 0.16, th * 0.2)
-    ctx.fillRect(tx + tw * 0.28, ty + th * 0.02, tw * 0.16, th * 0.2)
+    // Exhaust smoke puffs from left underbody pipe when accelerating
+    if (this.keys.gas && this.started) {
+      for (let k = 0; k < 3; k++) {
+        const age = ((this.frame * 0.07 + k * 0.33) % 1)
+        const ex = tx - tw * 0.36 - age * 26 - this.steer * 14
+        const ey = ty + th * 0.12 - age * 18
+        ctx.fillStyle = `rgba(180,185,195,${(1 - age) * 0.28})`
+        ctx.beginPath()
+        ctx.arc(ex, ey, 6 + age * 16, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
 
-    // Cargo body with 3D gradient shading
-    const bg = ctx.createLinearGradient(tx - tw * 0.5, ty - th * 0.75, tx + tw * 0.5, ty)
-    bg.addColorStop(0, '#b91c1c')
-    bg.addColorStop(0.5, '#ea580c')
-    bg.addColorStop(1, '#9a3412')
-    ctx.fillStyle = bg
-    ctx.fillRect(tx - tw * 0.48, ty - th * 0.78, tw * 0.96, th * 0.84)
-
-    // Top tarpaulin
-    ctx.fillStyle = '#1e3a8a'
+    // Underbody chassis, differential axle & dual rear tires with tread
+    ctx.fillStyle = '#18181b'
+    ctx.fillRect(tx - tw * 0.38, ty + th * 0.04, tw * 0.76, th * 0.07)
     ctx.beginPath()
-    ctx.moveTo(tx - tw * 0.48, ty - th * 0.78)
-    ctx.quadraticCurveTo(tx, ty - th * 0.96, tx + tw * 0.48, ty - th * 0.78)
+    ctx.arc(tx, ty + th * 0.09, tw * 0.07, 0, Math.PI * 2)
+    ctx.fill()
+    for (const wx of [tx - tw * 0.45, tx + tw * 0.27]) {
+      const wg = ctx.createLinearGradient(wx, ty, wx + tw * 0.18, ty)
+      wg.addColorStop(0, '#09090b')
+      wg.addColorStop(0.45, '#27272a')
+      wg.addColorStop(1, '#09090b')
+      ctx.fillStyle = wg
+      ctx.beginPath()
+      ctx.roundRect(wx, ty - th * 0.02, tw * 0.18, th * 0.25, 4)
+      ctx.fill()
+      // Mudflaps
+      ctx.fillStyle = '#111114'
+      ctx.fillRect(wx + tw * 0.01, ty + th * 0.04, tw * 0.16, th * 0.14)
+      ctx.fillStyle = '#facc15'
+      ctx.fillRect(wx + tw * 0.03, ty + th * 0.14, tw * 0.12, 2.5)
+    }
+
+    // 3D Extruded Side Body Panel (visible when steering left or right!)
+    const leftX = tx - tw * 0.47
+    const rightX = tx + tw * 0.47
+    const topY = ty - th * 0.8
+    const botY = ty - th * 0.02
+    const frontLeftX = leftX + tw * roofShrink + sideSkew
+    const frontRightX = rightX - tw * roofShrink + sideSkew
+    const frontTopY = topY - roofDepthY
+    const frontBotY = botY - roofDepthY * 0.55
+
+    if (sideSkew < -2) {
+      // Steering right -> reveal left painted side of truck
+      const sg = ctx.createLinearGradient(frontLeftX, frontTopY, leftX, topY)
+      sg.addColorStop(0, '#7c2d12')
+      sg.addColorStop(1, '#b91c1c')
+      ctx.fillStyle = sg
+      ctx.beginPath()
+      ctx.moveTo(leftX, topY)
+      ctx.lineTo(frontLeftX, frontTopY)
+      ctx.lineTo(frontLeftX, frontBotY)
+      ctx.lineTo(leftX, botY)
+      ctx.closePath()
+      ctx.fill()
+      // Side yellow stripe
+      ctx.strokeStyle = '#fbbf24'
+      ctx.lineWidth = 3
+      ctx.beginPath()
+      ctx.moveTo(leftX, topY + th * 0.45)
+      ctx.lineTo(frontLeftX, frontTopY + (frontBotY - frontTopY) * 0.56)
+      ctx.stroke()
+    } else if (sideSkew > 2) {
+      // Steering left -> reveal right painted side of truck
+      const sg = ctx.createLinearGradient(rightX, topY, frontRightX, frontTopY)
+      sg.addColorStop(0, '#b91c1c')
+      sg.addColorStop(1, '#7c2d12')
+      ctx.fillStyle = sg
+      ctx.beginPath()
+      ctx.moveTo(rightX, topY)
+      ctx.lineTo(frontRightX, frontTopY)
+      ctx.lineTo(frontRightX, frontBotY)
+      ctx.lineTo(rightX, botY)
+      ctx.closePath()
+      ctx.fill()
+      ctx.strokeStyle = '#fbbf24'
+      ctx.lineWidth = 3
+      ctx.beginPath()
+      ctx.moveTo(rightX, topY + th * 0.45)
+      ctx.lineTo(frontRightX, frontTopY + (frontBotY - frontTopY) * 0.56)
+      ctx.stroke()
+    }
+
+    // 3D Forward-Receding Roof / Blue Tarpaulin with rope ties
+    const tarpG = ctx.createLinearGradient(tx, frontTopY, tx, topY)
+    tarpG.addColorStop(0, '#172554')
+    tarpG.addColorStop(0.55, '#1d4ed8')
+    tarpG.addColorStop(1, '#1e3a8a')
+    ctx.fillStyle = tarpG
+    ctx.beginPath()
+    ctx.moveTo(leftX, topY)
+    ctx.lineTo(frontLeftX, frontTopY)
+    ctx.quadraticCurveTo((frontLeftX + frontRightX) / 2, frontTopY - th * 0.1, frontRightX, frontTopY)
+    ctx.lineTo(rightX, topY)
+    ctx.quadraticCurveTo(tx, topY - th * 0.12, leftX, topY)
+    ctx.closePath()
     ctx.fill()
 
-    // Desi yellow/teal border art
+    // Roof rib lines & rope straps
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)'
+    ctx.lineWidth = 1.5
+    for (const f of [0.25, 0.5, 0.75]) {
+      const rx1 = leftX + (rightX - leftX) * f
+      const rx2 = frontLeftX + (frontRightX - frontLeftX) * f
+      ctx.beginPath()
+      ctx.moveTo(rx1, topY - th * 0.05)
+      ctx.lineTo(rx2, frontTopY - th * 0.04)
+      ctx.stroke()
+    }
+
+    // Rear Wooden/Metal Cargo Door with 3D lighting
+    const bodyG = ctx.createLinearGradient(leftX, topY, rightX, botY)
+    bodyG.addColorStop(0, '#c2410c')
+    bodyG.addColorStop(0.5, '#ea580c')
+    bodyG.addColorStop(1, '#9a3412')
+    ctx.fillStyle = bodyG
+    ctx.fillRect(leftX, topY, rightX - leftX, botY - topY)
+
+    // Top wooden carrier bar + colorful Desi tassels
+    ctx.fillStyle = '#991b1b'
+    ctx.fillRect(leftX, topY, rightX - leftX, th * 0.1)
+    ctx.fillStyle = '#fbbf24'
+    ctx.fillRect(leftX, topY + th * 0.1, rightX - leftX, 3)
+
+    // Decorative Desi border frame
     ctx.strokeStyle = '#ffc93c'
-    ctx.lineWidth = 3
-    ctx.strokeRect(tx - tw * 0.44, ty - th * 0.72, tw * 0.88, th * 0.72)
+    ctx.lineWidth = 2.5
+    ctx.strokeRect(leftX + tw * 0.04, topY + th * 0.14, (rightX - leftX) - tw * 0.08, (botY - topY) - th * 0.2)
+    ctx.strokeStyle = '#10a39a'
+    ctx.lineWidth = 1.5
+    ctx.strokeRect(leftX + tw * 0.06, topY + th * 0.17, (rightX - leftX) - tw * 0.12, (botY - topY) - th * 0.26)
 
-    // HORN OK PLEASE text
+    // HORN OK PLEASE & Bihar Number Plate
     ctx.fillStyle = '#fef08a'
-    ctx.font = `900 ${Math.max(10, Math.round(tw * 0.085))}px ui-sans-serif, system-ui, sans-serif`
+    ctx.font = `900 ${Math.max(11, Math.round(tw * 0.082))}px ui-sans-serif, system-ui, sans-serif`
     ctx.textAlign = 'center'
-    ctx.fillText('HORN OK PLEASE', tx, ty - th * 0.44)
+    ctx.fillText('HORN OK PLEASE', tx, topY + th * 0.36)
     ctx.fillStyle = '#ffffff'
-    ctx.font = `700 ${Math.max(8, Math.round(tw * 0.055))}px ui-sans-serif, system-ui, sans-serif`
-    ctx.fillText('USE DIPPER AT NIGHT', tx, ty - th * 0.28)
+    ctx.font = `700 ${Math.max(8, Math.round(tw * 0.048))}px ui-sans-serif, system-ui, sans-serif`
+    ctx.fillText('USE DIPPER AT NIGHT', tx, topY + th * 0.5)
 
-    // Rear bumper & glowing brake / reverse lights
+    // Yellow commercial number plate
+    const pw = tw * 0.34
+    const ph = th * 0.11
+    ctx.fillStyle = '#facc15'
+    ctx.fillRect(tx - pw / 2, topY + th * 0.58, pw, ph)
+    ctx.strokeStyle = '#18181b'
+    ctx.lineWidth = 1.2
+    ctx.strokeRect(tx - pw / 2, topY + th * 0.58, pw, ph)
+    ctx.fillStyle = '#111114'
+    ctx.font = `800 ${Math.max(7, Math.round(tw * 0.04))}px ui-monospace, monospace`
+    ctx.fillText('BR 09 TR 2026', tx, topY + th * 0.655)
+
+    // Subtle night shading on the truck body ONLY (keeps tail lights & plate glowing brightly!)
+    const bodyDark = (1 - light) * 0.52
+    if (bodyDark > 0.02) {
+      ctx.fillStyle = `rgba(6,10,28,${bodyDark})`
+      ctx.fillRect(leftX, topY, rightX - leftX, botY - topY)
+    }
+
+    // Heavy steel rear bumper with red/white reflective tape
     ctx.fillStyle = '#27272a'
-    ctx.fillRect(tx - tw * 0.5, ty - th * 0.02, tw, th * 0.11)
+    ctx.fillRect(tx - tw * 0.5, botY - 2, tw, th * 0.1)
+    for (let k = 0; k < 8; k++) {
+      ctx.fillStyle = k % 2 === 0 ? '#ef4444' : '#f8fafc'
+      ctx.fillRect(tx - tw * 0.46 + k * (tw * 0.115), botY + th * 0.03, tw * 0.09, 3)
+    }
+
+    // Bright Glowing Tail Lights / Brake Lights / Reverse Lights
     const braking = this.keys.brake || Math.abs(this.speed) < 2
     const reversing = this.gear === 'R'
-    ctx.fillStyle = reversing ? '#ffffff' : braking ? '#ff2a2a' : '#991b1b'
-    ctx.fillRect(tx - tw * 0.44, ty, tw * 0.14, th * 0.07)
-    ctx.fillRect(tx + tw * 0.3, ty, tw * 0.14, th * 0.07)
-    if (night > 0.2 || braking || reversing) {
-      ctx.fillStyle = reversing ? 'rgba(255,255,255,0.45)' : 'rgba(255,40,40,0.45)'
+    const lightCol = reversing ? '#ffffff' : braking ? '#ff2424' : '#dc2626'
+    for (const lx of [tx - tw * 0.43, tx + tw * 0.29]) {
+      ctx.fillStyle = lightCol
       ctx.beginPath()
-      ctx.arc(tx - tw * 0.37, ty + th * 0.035, tw * 0.12, 0, Math.PI * 2)
-      ctx.arc(tx + tw * 0.37, ty + th * 0.035, tw * 0.12, 0, Math.PI * 2)
+      ctx.roundRect(lx, botY - th * 0.01, tw * 0.14, th * 0.075, 3)
       ctx.fill()
+      // Volumetric bloom around tail lights
+      if (night > 0.15 || braking || reversing) {
+        ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
+        const glowR = tw * (braking ? 0.18 : 0.12)
+        const lg = ctx.createRadialGradient(lx + tw * 0.07, botY + th * 0.025, 2, lx + tw * 0.07, botY + th * 0.025, glowR)
+        lg.addColorStop(0, reversing ? 'rgba(255,255,255,0.85)' : 'rgba(255,40,40,0.85)')
+        lg.addColorStop(1, 'rgba(255,40,40,0)')
+        ctx.fillStyle = lg
+        ctx.beginPath()
+        ctx.arc(lx + tw * 0.07, botY + th * 0.025, glowR, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+      }
     }
+
     ctx.restore()
   }
 
