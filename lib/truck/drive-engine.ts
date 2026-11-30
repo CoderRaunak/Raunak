@@ -55,7 +55,19 @@ const TRUCK_COLORS = ['#e63946', '#f4a261', '#2a9d8f', '#e9c46a', '#6a4c93', '#f
 const CAR_COLORS = ['#f1f1f1', '#c0c4cc', '#d62828', '#264653', '#ffb703', '#3a86ff']
 
 type Kind = 'truck' | 'car' | 'auto' | 'otruck' | 'bus' | 'ocar'
-type Vehicle = { x: number; z: number; v: number; kind: Kind; color: string; color2: string; seed: number }
+type Vehicle = {
+  x: number
+  z: number
+  v: number
+  kind: Kind
+  color: string
+  color2: string
+  seed: number
+  baseX: number
+  targetX: number
+  yieldTimer: number
+  blinkDir: -1 | 0 | 1
+}
 type Bird = {
   fx: number
   x: number
@@ -246,7 +258,8 @@ export class DriveEngine {
   honk() {
     audio.horn()
     this.scareBirds()
-    this.hornAlert = 2.4
+    this.hornAlert = 2.8
+    this.clearPathForHorn()
     this.shake = 0.5
     const el = this.hud.cabin
     if (el) {
@@ -551,9 +564,91 @@ export class DriveEngine {
     }
   }
 
+  private clearPathForHorn() {
+    const tr = this.traveled
+    for (const v of this.vehicles) {
+      const relZ = v.z - tr
+      const maxRange = v.v < 0 ? 220 : 185
+      if (relZ < 2 || relZ > maxRange) continue
+
+      // Check if vehicle is blocking or close to the truck's current horizontal path
+      if (Math.abs(v.x - this.camX) > 3.5 && Math.abs(v.targetX - this.camX) > 3.1) continue
+
+      const isSame = v.v > 0
+      const laneFree = (candX: number) =>
+        !this.vehicles.some((o) => o !== v && Math.abs(o.z - v.z) < 26 && Math.abs(o.targetX - candX) < 2.2)
+
+      let chosenX = v.targetX
+      if (isSame) {
+        // Same-direction highway lanes: [-5.25, -1.75], shoulder edge up to -6.7
+        if (this.camX > -3.5) {
+          // Player is in inner/right lane -> yield left toward outer lane / shoulder
+          chosenX = laneFree(-5.55) ? -5.55 : -6.55
+          if (Math.abs(chosenX - this.camX) < 3.1) chosenX = -6.55
+        } else {
+          // Player is in outer/left lane -> yield right into inner lane if clear, else squeeze left shoulder
+          if (laneFree(-1.45) && Math.abs(-1.45 - this.camX) >= 2.8) {
+            chosenX = -1.45
+          } else {
+            chosenX = -6.75
+          }
+        }
+        chosenX = clamp(chosenX, -6.8, -1.25)
+      } else {
+        // Oncoming highway lanes: [1.75, 5.25], right shoulder up to 6.7
+        if (this.camX < 3.5) {
+          chosenX = laneFree(5.6) ? 5.6 : 6.6
+          if (Math.abs(chosenX - this.camX) < 3.1) chosenX = 6.6
+        } else {
+          if (laneFree(1.45) && Math.abs(1.45 - this.camX) >= 2.8) {
+            chosenX = 1.45
+          } else {
+            chosenX = 6.75
+          }
+        }
+        chosenX = clamp(chosenX, 1.25, 6.8)
+      }
+
+      if (Math.abs(chosenX - v.x) > 0.25) {
+        v.blinkDir = chosenX < v.x ? -1 : 1
+      }
+      v.targetX = chosenX
+      v.yieldTimer = 4.5 + hash(v.seed * 3.1) * 2.0
+    }
+  }
+
   private updateVehicles(dt: number) {
     const tr = this.traveled
-    for (const v of this.vehicles) v.z += v.v * dt
+    if (this.hornAlert > 0) this.clearPathForHorn()
+
+    for (const v of this.vehicles) {
+      v.z += v.v * dt
+
+      // Handle timed yield & smooth return to nearest standard lane once clear
+      if (v.yieldTimer > 0) {
+        v.yieldTimer -= dt
+        if (v.yieldTimer <= 0) {
+          const snapLane =
+            v.v > 0 ? (v.x < -3.5 ? -5.25 : -1.75) : v.x > 3.5 ? 5.25 : 1.75
+          if (v.z < tr - 6 || Math.abs(snapLane - this.camX) > 3.4) {
+            v.targetX = snapLane
+          }
+        }
+      }
+
+      // Smooth lateral lane-change steering
+      const dx = v.targetX - v.x
+      if (Math.abs(dx) > 0.04) {
+        const isHeavy = v.kind === 'truck' || v.kind === 'otruck' || v.kind === 'bus'
+        const latSpeed = isHeavy ? 3.5 : 4.8
+        const step = Math.sign(dx) * Math.min(Math.abs(dx), latSpeed * dt)
+        v.x += step
+        v.blinkDir = dx < 0 ? -1 : 1
+      } else {
+        v.x = v.targetX
+        if (v.yieldTimer <= 1.2) v.blinkDir = 0
+      }
+    }
     for (const v of this.vehicles) {
       const rel = v.z - tr
       if (rel > 0 && rel < 6 && Math.abs(v.x - this.camX) < 2.3) {
@@ -592,6 +687,10 @@ export class DriveEngine {
           color: kind === 'car' ? CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0] : TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
           color2: TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
           seed: Math.random() * 1000,
+          baseX: x,
+          targetX: x,
+          yieldTimer: 0,
+          blinkDir: 0,
         })
       }
     }
@@ -609,6 +708,10 @@ export class DriveEngine {
           color: kind === 'ocar' ? CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0] : TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
           color2: TRUCK_COLORS[(Math.random() * TRUCK_COLORS.length) | 0],
           seed: Math.random() * 1000,
+          baseX: x,
+          targetX: x,
+          yieldTimer: 0,
+          blinkDir: 0,
         })
       }
     }
@@ -1403,6 +1506,14 @@ export class DriveEngine {
               y: sy + ly * s,
               r: Math.max(3, s * (isFront ? 0.9 : 0.45)),
               c: isFront ? '255,240,200' : '255,40,30',
+            })
+          }
+          if (v.blinkDir !== 0 && Math.sin(this.frame * 0.38 + v.seed) > 0) {
+            lights.push({
+              x: sx + v.blinkDir * (spread + 0.14) * s,
+              y: sy + (ly - 0.08) * s,
+              r: Math.max(4, s * 0.72),
+              c: '255,175,20',
             })
           }
           break
@@ -3581,8 +3692,10 @@ export class DriveEngine {
     ctx.ellipse(sideShift * 0.25, -0.02, shW, 0.28, 0, 0, Math.PI * 2)
     ctx.fill()
 
+    const isTurning = Math.abs(v.targetX - v.x) > 0.12
     ctx.save()
     ctx.translate(0, bounce)
+    if (isTurning) ctx.rotate(v.blinkDir * 0.032)
 
     const lightCol = this.shadeHex(v.color, 1.18)
     const midCol = v.color
@@ -4165,6 +4278,21 @@ export class DriveEngine {
       ctx.beginPath()
       ctx.arc(-0.74, -0.58, 0.065, 0, Math.PI * 2)
       ctx.arc(0.74, -0.58, 0.065, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    // Flashing Amber Turn Indicator when yielding sideways for the truck's horn
+    if (v.blinkDir !== 0 && Math.sin(this.frame * 0.38 + v.seed) > 0) {
+      const ix = v.kind === 'auto' ? 0.54 : isSmall ? 0.82 : 1.12
+      const iy = v.kind === 'auto' ? -0.72 : isSmall ? -0.98 : -1.24
+      const bx = v.blinkDir * ix
+      ctx.fillStyle = '#fbbf24'
+      ctx.beginPath()
+      ctx.arc(bx, iy, isSmall ? 0.11 : 0.15, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = 'rgba(255,185,20,0.48)'
+      ctx.beginPath()
+      ctx.arc(bx, iy, isSmall ? 0.24 : 0.34, 0, Math.PI * 2)
       ctx.fill()
     }
 
