@@ -35,10 +35,12 @@ export function NpcCard({ index, onContinue }: { index: number; onContinue: () =
 
   useEffect(() => {
     if (npc.audioSrc) audio.playKoyal()
+    if (npc.voiceLine) audio.playAyushVoice(npc.voiceLine)
     return () => {
       if (npc.audioSrc) audio.stopKoyal()
+      if (npc.voiceLine) audio.stopAyushVoice()
     }
-  }, [npc.audioSrc])
+  }, [npc.audioSrc, npc.voiceLine])
 
   return (
     <div className="absolute inset-x-3 top-[18%] z-40 flex justify-center sm:top-[20%]">
@@ -86,10 +88,13 @@ export function NpcCard({ index, onContinue }: { index: number; onContinue: () =
                 {npc.action.label} <ExternalLink className="size-4" aria-hidden="true" />
               </a>
             )}
-            {npc.audioSrc && (
+            {(npc.audioSrc || npc.voiceLine) && (
               <button
                 type="button"
-                onClick={() => audio.playKoyal()}
+                onClick={() => {
+                  if (npc.audioSrc) audio.playKoyal()
+                  if (npc.voiceLine) audio.playAyushVoice(npc.voiceLine)
+                }}
                 className="flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-extrabold text-black shadow-md transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-white"
                 style={{ background: npc.accent }}
               >

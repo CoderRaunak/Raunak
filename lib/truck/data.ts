@@ -50,6 +50,7 @@ export type Npc = {
   skin: string
   accent: string
   audioSrc?: string
+  voiceLine?: string
   clapping?: boolean
 }
 
@@ -121,10 +122,10 @@ export const NPCS: Npc[] = [
   {
     id: 'ayush',
     name: 'Ayush',
-    title: 'Highway Blessing • Toll Stop',
-    stall: "AYUSH'S BLESSING POINT",
+    title: 'Highway Stop • Hijara Stand',
+    stall: 'HIJARA STAND',
     dialogue: 'Ae hero! Gaadi roko, dua lete jao—safar mangalmay hoga!',
-    action: { label: 'Take Blessings & Go' },
+    action: { label: 'Replay Ayush Audio' },
     outfit: 'ayush-saree',
     topColor: '#e11d48',
     bottomColor: '#be123c',
@@ -132,6 +133,7 @@ export const NPCS: Npc[] = [
     hair: '#1c1917',
     skin: '#c6865c',
     accent: '#f472b6',
+    voiceLine: 'Ae hero! Gaadi roko, dua lete jao, safar mangalmay hoga!',
     clapping: true,
   },
 ]

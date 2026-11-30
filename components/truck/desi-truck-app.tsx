@@ -62,6 +62,7 @@ export function DesiTruckApp() {
       onNpcStop: setNpc,
       onNearNpc: setNearNpc,
       onJumpscare: setActiveGhost,
+      onGear: setGear,
     })
     engine.setMirrors(mirrorL.current, mirrorR.current)
     engineRef.current = engine
@@ -83,6 +84,11 @@ export function DesiTruckApp() {
   const changePov = useCallback((m: PovMode) => {
     setPov(m)
     engineRef.current?.setPov(m)
+    if (m === 'cabin') {
+      requestAnimationFrame(() => {
+        engineRef.current?.setMirrors(mirrorL.current, mirrorR.current)
+      })
+    }
   }, [])
 
   const cyclePov = useCallback(() => {
@@ -274,17 +280,15 @@ export function DesiTruckApp() {
         {...canvasDrag}
       />
 
-      {pov === 'cabin' && (
-        <div
-          ref={(el) => {
-            hud.current.cabin = el
-          }}
-          className="pointer-events-none absolute inset-0"
-        >
-          <CabinFrame mirrorL={mirrorL} mirrorR={mirrorR} />
-          <Dashboard hud={hud} engineRef={engineRef} onHonk={honk} night={night} />
-        </div>
-      )}
+      <div
+        ref={(el) => {
+          hud.current.cabin = el
+        }}
+        className={pov === 'cabin' ? 'pointer-events-none absolute inset-0' : 'hidden'}
+      >
+        <CabinFrame mirrorL={mirrorL} mirrorR={mirrorR} />
+        <Dashboard hud={hud} engineRef={engineRef} onHonk={honk} night={night} />
+      </div>
 
       <TopBar page={page} onNavigate={setPage} />
       <NowPlaying />

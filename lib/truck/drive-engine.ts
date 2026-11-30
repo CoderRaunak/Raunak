@@ -92,6 +92,7 @@ export type EngineCallbacks = {
   onNpcStop: (i: number) => void
   onNearNpc?: (i: number | null) => void
   onJumpscare?: (ghost: GhostLore | null) => void
+  onGear?: (g: Gear) => void
 }
 
 export class DriveEngine {
@@ -259,7 +260,9 @@ export class DriveEngine {
   }
 
   setGear(g: Gear) {
+    if (this.gear === g) return
     this.gear = g
+    this.cb.onGear?.(g)
     if (g !== 'R') audio.setReverseBeep(false)
   }
 
@@ -370,23 +373,53 @@ export class DriveEngine {
     const prevSpeed = this.speed
 
     void cruise
-    const gearMax: Record<Gear, number> = { R: -28, N: 0, '1': 26, '2': 50, '3': 78, '4': 106, '5': 135 }
+    const gearMax: Record<Gear, number> = { R: -32, N: 0, '1': 28, '2': 54, '3': 82, '4': 110, '5': 138 }
     if (!this.started) {
       this.speed = 0
     } else if (this.gear === 'R') {
-      if (gas) this.speed = Math.max(gearMax.R, this.speed - 18 * dt)
-      else if (brake) this.speed = Math.min(0, this.speed + 40 * dt)
-      else this.speed = Math.min(0, this.speed + 8 * dt)
+      if (brake) {
+        // Holding Back/S/Down in R reverses smoothly
+        this.speed = Math.max(gearMax.R, this.speed - 24 * dt)
+      } else if (gas) {
+        // Pressing Gas/W/Up from R brakes to 0 then shifts into 1st gear forward
+        if (this.speed < -1) this.speed = Math.min(0, this.speed + 46 * dt)
+        else {
+          this.setGear('1')
+          this.speed = Math.min(gearMax['1'], this.speed + 24 * dt)
+        }
+      } else {
+        this.speed = Math.min(0, this.speed + 10 * dt)
+      }
     } else if (this.gear === 'N') {
-      if (brake) this.speed = this.speed > 0 ? Math.max(0, this.speed - 42 * dt) : Math.min(0, this.speed + 42 * dt)
-      else this.speed *= Math.max(0, 1 - 0.5 * dt)
+      if (brake) {
+        if (this.speed > 0.8) this.speed = Math.max(0, this.speed - 45 * dt)
+        else {
+          this.setGear('R')
+          this.speed = Math.max(gearMax.R, this.speed - 20 * dt)
+        }
+      } else if (gas) {
+        this.setGear('1')
+        this.speed = Math.min(gearMax['1'], this.speed + 24 * dt)
+      } else {
+        this.speed *= Math.max(0, 1 - 0.5 * dt)
+      }
     } else {
       const top = gearMax[this.gear]
-      if (gas) this.speed = Math.min(top, this.speed + 24 * dt)
-      else if (brake) this.speed = Math.max(0, this.speed - 45 * dt)
-      else this.speed = Math.max(0, this.speed - 6 * dt)
+      if (gas) {
+        this.speed = Math.min(top, this.speed + 26 * dt)
+      } else if (brake) {
+        if (this.speed > 0.8) {
+          this.speed = Math.max(0, this.speed - 48 * dt)
+        } else {
+          // Seamless Back-to-Reverse when stopped!
+          this.setGear('R')
+          this.speed = Math.max(gearMax.R, this.speed - 22 * dt)
+        }
+      } else {
+        this.speed = Math.max(0, this.speed - 6 * dt)
+      }
     }
-    audio.setReverseBeep(this.started && this.gear === 'R' && this.speed < -0.8)
+    audio.setReverseBeep(this.started && this.gear === 'R' && this.speed < -0.5)
 
     if (this.speed > 92 && this.speed > prevSpeed) this.scareBirds()
 
@@ -465,7 +498,7 @@ export class DriveEngine {
     }
     this.vehicles = this.vehicles.filter((v) => {
       const rel = v.z - tr
-      return rel > -20 && rel < FAR + 200
+      return rel > -140 && rel < FAR + 200
     })
     const same = this.vehicles.filter((v) => v.v > 0).length
     const onc = this.vehicles.length - same
@@ -1466,27 +1499,68 @@ export class DriveEngine {
   }
 
   private drawVehicle(ctx: CanvasRenderingContext2D, v: Vehicle, s: number) {
-    const detail = s > 6
-    ctx.fillStyle = '#141414'
-    if (v.kind === 'truck') {
-      ctx.fillRect(-1.2, -0.85, 0.5, 0.85)
-      ctx.fillRect(0.7, -0.85, 0.5, 0.85)
-      ctx.fillStyle = v.color
-      ctx.fillRect(-1.25, -3.6, 2.5, 2.7)
-      ctx.fillStyle = v.color2
-      ctx.fillRect(-1.25, -3.6, 2.5, 0.35)
-      ctx.fillStyle = '#ffc93c'
-      ctx.fillRect(-1.25, -3.25, 2.5, 0.08)
-      ctx.fillStyle = '#2b2b2b'
-      ctx.fillRect(-1.32, -1.0, 2.64, 0.22)
-      ctx.fillStyle = '#ff2a1f'
-      ctx.fillRect(-1.15, -1.3, 0.28, 0.2)
-      ctx.fillRect(0.87, -1.3, 0.28, 0.2)
-      ctx.fillStyle = '#111'
+    const detail = s > 5
+    // True 3D perspective extrusion offset based on horizontal camera angle
+    const dxCam = this.camX - v.x
+    const sideShift = clamp(dxCam * 0.14, -0.75, 0.75)
+    const depthY = -0.28
+
+    // Grounded 3D ambient-occlusion shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.42)'
+    ctx.beginPath()
+    ctx.ellipse(sideShift * 0.35, -0.05, v.kind === 'car' || v.kind === 'ocar' ? 1.15 : 1.5, 0.24, 0, 0, Math.PI * 2)
+    ctx.fill()
+
+    const draw3DBox = (x: number, y: number, w: number, h: number, frontCol: string, sideCol: string, roofCol: string) => {
+      // 3D Extruded Side Wall
+      if (Math.abs(sideShift) > 0.04) {
+        const sx = sideShift > 0 ? x + w : x
+        ctx.fillStyle = sideCol
+        ctx.beginPath()
+        ctx.moveTo(sx, y)
+        ctx.lineTo(sx + sideShift, y + depthY)
+        ctx.lineTo(sx + sideShift, y + h + depthY * 0.5)
+        ctx.lineTo(sx, y + h)
+        ctx.closePath()
+        ctx.fill()
+      }
+      // 3D Extruded Roof Plane
+      ctx.fillStyle = roofCol
       ctx.beginPath()
-      ctx.moveTo(-0.15, -0.78)
-      ctx.lineTo(0.15, -0.78)
-      ctx.lineTo(0, -0.45)
+      ctx.moveTo(x, y)
+      ctx.lineTo(x + w, y)
+      ctx.lineTo(x + w + sideShift, y + depthY)
+      ctx.lineTo(x + sideShift, y + depthY)
+      ctx.closePath()
+      ctx.fill()
+      // Front/Rear Face with 3D metallic lighting gradient
+      const g = ctx.createLinearGradient(x, y, x + w, y + h)
+      g.addColorStop(0, frontCol)
+      g.addColorStop(1, sideCol)
+      ctx.fillStyle = g
+      ctx.fillRect(x, y, w, h)
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)'
+      ctx.lineWidth = 0.04
+      ctx.strokeRect(x, y, w, h)
+    }
+
+    ctx.fillStyle = '#111114'
+    if (v.kind === 'truck') {
+      ctx.fillRect(-1.22, -0.85, 0.48, 0.85)
+      ctx.fillRect(0.74, -0.85, 0.48, 0.85)
+      draw3DBox(-1.28, -3.6, 2.56, 2.75, v.color, '#3b1518', v.color2)
+      ctx.fillStyle = '#ffc93c'
+      ctx.fillRect(-1.28, -3.28, 2.56, 0.1)
+      ctx.fillStyle = '#232328'
+      ctx.fillRect(-1.34, -1.0, 2.68, 0.24)
+      // Glowing 3D tail-lights
+      ctx.fillStyle = '#ff2a1f'
+      ctx.fillRect(-1.16, -1.32, 0.3, 0.2)
+      ctx.fillRect(0.86, -1.32, 0.3, 0.2)
+      ctx.fillStyle = 'rgba(255,40,30,0.35)'
+      ctx.beginPath()
+      ctx.arc(-1.01, -1.22, 0.32, 0, Math.PI * 2)
+      ctx.arc(1.01, -1.22, 0.32, 0, Math.PI * 2)
       ctx.fill()
       if (detail) {
         ctx.fillStyle = '#fff'
@@ -1495,119 +1569,114 @@ export class DriveEngine {
         textM(ctx, 'HORN OK PLEASE', 0, -2.25, 0.3, s)
         ctx.fillStyle = '#ffe9a8'
         textM(ctx, 'USE DIPPER AT NIGHT', 0, -1.75, 0.17, s)
-        ctx.fillStyle = v.color2
-        ctx.beginPath()
-        ctx.arc(-0.8, -2.85, 0.15, 0, Math.PI * 2)
-        ctx.arc(0.8, -2.85, 0.15, 0, Math.PI * 2)
-        ctx.fill()
       }
     } else if (v.kind === 'car') {
-      ctx.fillRect(-0.85, -0.4, 0.35, 0.4)
-      ctx.fillRect(0.5, -0.4, 0.35, 0.4)
+      ctx.fillRect(-0.88, -0.42, 0.36, 0.42)
+      ctx.fillRect(0.52, -0.42, 0.36, 0.42)
+      draw3DBox(-0.92, -1.16, 1.84, 0.82, v.color, '#27272f', '#d4d4d8')
+      // 3D Cabin Greenhouse
       ctx.fillStyle = v.color
-      ctx.fillRect(-0.9, -1.15, 1.8, 0.85)
       ctx.beginPath()
-      ctx.moveTo(-0.72, -1.15)
-      ctx.lineTo(-0.55, -1.5)
-      ctx.lineTo(0.55, -1.5)
-      ctx.lineTo(0.72, -1.15)
+      ctx.moveTo(-0.74, -1.16)
+      ctx.lineTo(-0.54, -1.56)
+      ctx.lineTo(0.54, -1.56)
+      ctx.lineTo(0.74, -1.16)
+      ctx.closePath()
       ctx.fill()
-      ctx.fillStyle = '#1e2a38'
+      // Glossy rear glass with specular streak
+      ctx.fillStyle = '#182433'
       ctx.beginPath()
-      ctx.moveTo(-0.6, -1.17)
-      ctx.lineTo(-0.48, -1.43)
-      ctx.lineTo(0.48, -1.43)
-      ctx.lineTo(0.6, -1.17)
+      ctx.moveTo(-0.62, -1.19)
+      ctx.lineTo(-0.46, -1.48)
+      ctx.lineTo(0.46, -1.48)
+      ctx.lineTo(0.62, -1.19)
+      ctx.closePath()
       ctx.fill()
+      ctx.fillStyle = 'rgba(255,255,255,0.22)'
+      ctx.fillRect(-0.36, -1.44, 0.24, 0.22)
+      // Tail lights + glow
       ctx.fillStyle = '#ff2a1f'
-      ctx.fillRect(-0.85, -1.05, 0.25, 0.14)
-      ctx.fillRect(0.6, -1.05, 0.25, 0.14)
-      ctx.fillStyle = '#f4f4f4'
-      ctx.fillRect(-0.25, -0.75, 0.5, 0.15)
+      ctx.fillRect(-0.88, -1.04, 0.28, 0.14)
+      ctx.fillRect(0.6, -1.04, 0.28, 0.14)
+      ctx.fillStyle = '#f8fafc'
+      ctx.fillRect(-0.26, -0.74, 0.52, 0.15)
     } else if (v.kind === 'auto') {
-      ctx.fillRect(-0.6, -0.35, 0.25, 0.35)
-      ctx.fillRect(0.35, -0.35, 0.25, 0.35)
-      ctx.fillStyle = '#f2c230'
-      ctx.fillRect(-0.65, -1.0, 1.3, 0.7)
-      ctx.fillStyle = '#1f6f3a'
-      ctx.fillRect(-0.65, -1.15, 1.3, 0.15)
-      ctx.fillStyle = '#141414'
+      ctx.fillRect(-0.62, -0.36, 0.26, 0.36)
+      ctx.fillRect(0.36, -0.36, 0.26, 0.36)
+      draw3DBox(-0.66, -1.12, 1.32, 0.8, '#f2c230', '#165b30', '#1c1c20')
+      ctx.fillStyle = '#141418'
       ctx.beginPath()
-      ctx.moveTo(-0.65, -1.15)
-      ctx.quadraticCurveTo(0, -2.0, 0.65, -1.15)
+      ctx.moveTo(-0.66, -1.12)
+      ctx.quadraticCurveTo(0, -2.02, 0.66, -1.12)
       ctx.fill()
       ctx.fillStyle = '#ff2a1f'
-      ctx.fillRect(-0.55, -0.6, 0.15, 0.1)
-      ctx.fillRect(0.4, -0.6, 0.15, 0.1)
+      ctx.fillRect(-0.56, -0.6, 0.16, 0.12)
+      ctx.fillRect(0.4, -0.6, 0.16, 0.12)
     } else if (v.kind === 'otruck') {
       ctx.fillRect(-1.2, -0.8, 0.45, 0.8)
       ctx.fillRect(0.75, -0.8, 0.45, 0.8)
-      ctx.fillStyle = v.color
-      ctx.fillRect(-1.25, -3.2, 2.5, 2.45)
-      ctx.fillStyle = v.color2
-      ctx.beginPath()
-      ctx.moveTo(-1.25, -3.2)
-      ctx.quadraticCurveTo(0, -4.0, 1.25, -3.2)
-      ctx.fill()
-      ctx.fillStyle = '#ffc93c'
-      ctx.fillRect(-1.25, -3.25, 2.5, 0.08)
-      ctx.fillStyle = '#284b6b'
+      draw3DBox(-1.26, -3.25, 2.52, 2.48, v.color, '#2c1215', v.color2)
+      ctx.fillStyle = '#24425e'
       ctx.fillRect(-1.08, -3.05, 2.16, 0.95)
-      ctx.fillStyle = 'rgba(255,255,255,0.25)'
-      ctx.fillRect(-1.0, -3.0, 0.6, 0.85)
-      ctx.fillStyle = '#c9c9cf'
-      ctx.fillRect(-0.7, -1.75, 1.4, 0.55)
+      ctx.fillStyle = 'rgba(255,255,255,0.28)'
+      ctx.fillRect(-1.0, -3.0, 0.62, 0.85)
+      ctx.fillStyle = '#d4d4d8'
+      ctx.fillRect(-0.74, -1.78, 1.48, 0.55)
       ctx.fillStyle = '#fff6d6'
       ctx.beginPath()
-      ctx.arc(-1.0, -1.0, 0.16, 0, Math.PI * 2)
-      ctx.arc(1.0, -1.0, 0.16, 0, Math.PI * 2)
+      ctx.arc(-1.0, -1.0, 0.18, 0, Math.PI * 2)
+      ctx.arc(1.0, -1.0, 0.18, 0, Math.PI * 2)
       ctx.fill()
     } else if (v.kind === 'bus') {
       ctx.fillRect(-1.2, -0.7, 0.45, 0.7)
       ctx.fillRect(0.75, -0.7, 0.45, 0.7)
-      ctx.fillStyle = v.color
-      ctx.fillRect(-1.3, -3.3, 2.6, 2.6)
+      draw3DBox(-1.32, -3.35, 2.64, 2.65, v.color, '#1f2937', '#e5e7eb')
       ctx.fillStyle = '#f5f5f0'
-      ctx.fillRect(-1.3, -1.6, 2.6, 0.25)
-      ctx.fillStyle = '#23384f'
-      ctx.fillRect(-1.15, -3.1, 2.3, 1.3)
+      ctx.fillRect(-1.32, -1.6, 2.64, 0.25)
+      ctx.fillStyle = '#1e3247'
+      ctx.fillRect(-1.16, -3.12, 2.32, 1.32)
       ctx.fillStyle = '#ffc93c'
-      ctx.fillRect(-0.9, -3.28, 1.8, 0.2)
+      ctx.fillRect(-0.9, -3.3, 1.8, 0.2)
       ctx.fillStyle = '#fff6d6'
       ctx.beginPath()
-      ctx.arc(-1.0, -1.0, 0.15, 0, Math.PI * 2)
-      ctx.arc(1.0, -1.0, 0.15, 0, Math.PI * 2)
+      ctx.arc(-1.0, -1.0, 0.17, 0, Math.PI * 2)
+      ctx.arc(1.0, -1.0, 0.17, 0, Math.PI * 2)
       ctx.fill()
     } else {
-      ctx.fillRect(-0.85, -0.4, 0.35, 0.4)
-      ctx.fillRect(0.5, -0.4, 0.35, 0.4)
-      ctx.fillStyle = v.color
-      ctx.fillRect(-0.9, -1.1, 1.8, 0.8)
+      ctx.fillRect(-0.86, -0.4, 0.36, 0.4)
+      ctx.fillRect(0.5, -0.4, 0.36, 0.4)
+      draw3DBox(-0.92, -1.12, 1.84, 0.82, v.color, '#27272f', '#d4d4d8')
+      ctx.fillStyle = '#24374c'
       ctx.beginPath()
-      ctx.moveTo(-0.7, -1.1)
-      ctx.lineTo(-0.5, -1.45)
-      ctx.lineTo(0.5, -1.45)
-      ctx.lineTo(0.7, -1.1)
-      ctx.fill()
-      ctx.fillStyle = '#2a3e55'
-      ctx.beginPath()
-      ctx.moveTo(-0.6, -1.12)
-      ctx.lineTo(-0.45, -1.4)
-      ctx.lineTo(0.45, -1.4)
-      ctx.lineTo(0.6, -1.12)
+      ctx.moveTo(-0.62, -1.12)
+      ctx.lineTo(-0.46, -1.44)
+      ctx.lineTo(0.46, -1.44)
+      ctx.lineTo(0.62, -1.12)
+      ctx.closePath()
       ctx.fill()
       ctx.fillStyle = '#fff6d6'
-      ctx.fillRect(-0.85, -0.95, 0.28, 0.14)
-      ctx.fillRect(0.57, -0.95, 0.28, 0.14)
+      ctx.fillRect(-0.86, -0.95, 0.3, 0.15)
+      ctx.fillRect(0.56, -0.95, 0.3, 0.15)
     }
   }
 
   private drawMirrors() {
+    if (this.pov !== 'cabin') return
     const sky = this.skyAt()
     const night = clamp((1 - sky.light) / 0.74, 0, 1)
     for (let side = 0; side < 2; side++) {
       const c = this.mirrors[side]
-      if (!c || !c.width) continue
+      if (!c) continue
+      const rect = c.getBoundingClientRect()
+      if (rect.width > 4 && rect.height > 4) {
+        const tw = Math.round(rect.width * 1.5)
+        const th = Math.round(rect.height * 1.5)
+        if (Math.abs(c.width - tw) > 2 || Math.abs(c.height - th) > 2) {
+          c.width = tw
+          c.height = th
+        }
+      }
+      if (!c.width || !c.height) continue
       const ctx = c.getContext('2d')
       if (!ctx) continue
       const w = c.width
@@ -1618,93 +1687,108 @@ export class DriveEngine {
       g.addColorStop(1, css(mixc(sky.bot, [170, 176, 186], this.rainAmt * 0.5)))
       ctx.fillStyle = g
       ctx.fillRect(0, 0, w, hz)
+
       const grass = mixc(mixc(GRASS.summer, GRASS.monsoon, this.rainAmt), GRASS.winter, this.fogAmt)
       ctx.fillStyle = css(grass)
       ctx.fillRect(0, hz, w, h - hz)
-      const vpx = side === 0 ? w * 0.62 : w * 0.38
-      ctx.fillStyle = '#4a4a52'
+
+      const vpx = side === 0 ? w * 0.6 : w * 0.4
+      ctx.fillStyle = '#3f3f48'
       ctx.beginPath()
-      ctx.moveTo(side === 0 ? -w * 0.4 : w * 0.1, h)
-      ctx.lineTo(side === 0 ? w * 0.9 : w * 1.4, h)
-      ctx.lineTo(vpx + w * 0.04, hz)
-      ctx.lineTo(vpx - w * 0.04, hz)
+      ctx.moveTo(side === 0 ? -w * 0.35 : w * 0.08, h)
+      ctx.lineTo(side === 0 ? w * 0.92 : w * 1.35, h)
+      ctx.lineTo(vpx + w * 0.06, hz)
+      ctx.lineTo(vpx - w * 0.06, hz)
       ctx.closePath()
       ctx.fill()
-      const off = (this.traveled / 6) % 1
-      ctx.fillStyle = '#f0f0ea'
+
+      // Safe positive modulo so reversing smoothly scrolls mirror lines backward too
+      const off = (((this.traveled / 6) % 1) + 1) % 1
+      ctx.fillStyle = '#f4f4ee'
       for (let i = 0; i < 6; i++) {
         const p = (i + off) / 6
         const p2 = (i + off + 0.45) / 6
         const y1 = hz + (h - hz) * p * p
         const y2 = hz + (h - hz) * p2 * p2
-        const baseX = side === 0 ? w * 0.25 : w * 0.75
+        const baseX = side === 0 ? w * 0.28 : w * 0.72
         const x1 = vpx + (baseX - vpx) * p * p
         const x2 = vpx + (baseX - vpx) * p2 * p2
         ctx.beginPath()
         ctx.moveTo(x1 - 1, y1)
         ctx.lineTo(x1 + 1, y1)
-        ctx.lineTo(x2 + 2, y2)
-        ctx.lineTo(x2 - 2, y2)
+        ctx.lineTo(x2 + 2.5, y2)
+        ctx.lineTo(x2 - 2.5, y2)
         ctx.fill()
       }
+
+      const treeOff = (((this.traveled / 15) % 1) + 1) % 1
       ctx.fillStyle = css(mixc(LEAF.summer, LEAF.monsoon, this.rainAmt))
       for (let i = 0; i < 4; i++) {
-        const p = ((i + (this.traveled / 15) % 1) / 4) ** 2
+        const p = ((i + treeOff) / 4) ** 2
         const x = side === 0 ? vpx - (vpx + w * 0.2) * p : vpx + (w * 1.2 - vpx) * p
         const y = hz - 2 + (h - hz) * p * 0.3
         ctx.beginPath()
-        ctx.arc(x, y - h * 0.15 * (0.3 + p), h * 0.05 + h * 0.2 * p, 0, Math.PI * 2)
+        ctx.arc(x, y - h * 0.14 * (0.3 + p), h * 0.05 + h * 0.18 * p, 0, Math.PI * 2)
         ctx.fill()
       }
+
+      // Draw rear & passing vehicles clearly in the corresponding mirror
+      const rearSorted = this.vehicles
+        .map((v) => ({ v, dz: this.traveled - v.z }))
+        .filter(({ v, dz }) => {
+          if (dz < -8 || dz > 135) return false
+          return side === 0 ? v.x <= this.camX + 2.2 : v.x >= this.camX - 2.2
+        })
+        .sort((a, b) => b.dz - a.dz)
+
+      for (const { v, dz } of rearSorted) {
+        const p = clamp(1 - Math.max(0, dz) / 135, 0.16, 1)
+        const vw = w * (v.kind === 'truck' || v.kind === 'bus' || v.kind === 'otruck' ? 0.36 : 0.28) * p
+        const vh = vw * (v.kind === 'truck' || v.kind === 'bus' || v.kind === 'otruck' ? 0.95 : 0.65)
+        const laneOff = clamp((v.x - this.camX) / 8, -0.45, 0.45)
+        const mx = vpx + laneOff * w * p + (side === 0 ? -0.14 : 0.14) * w * p
+        const my = hz + (h - hz) * (0.1 + 0.78 * p * p)
+        ctx.fillStyle = 'rgba(0,0,0,0.35)'
+        ctx.fillRect(mx - vw * 0.55, my - 2, vw * 1.1, 4)
+        ctx.fillStyle = v.color
+        ctx.fillRect(mx - vw / 2, my - vh, vw, vh)
+        ctx.fillStyle = '#182433'
+        ctx.fillRect(mx - vw * 0.38, my - vh * 0.84, vw * 0.76, vh * 0.32)
+        ctx.fillStyle = night > 0.2 ? 'rgba(255,248,200,0.98)' : 'rgba(255,255,235,0.85)'
+        ctx.fillRect(mx - vw * 0.42, my - vh * 0.28, vw * 0.2, vh * 0.16)
+        ctx.fillRect(mx + vw * 0.22, my - vh * 0.28, vw * 0.2, vh * 0.16)
+      }
+
+      // Truck painted cabin edge reflected on inner side of mirror
       ctx.fillStyle = '#c8102e'
-      const bw = w * 0.22
+      const bw = w * 0.18
       if (side === 0) ctx.fillRect(w - bw, 0, bw, h)
       else ctx.fillRect(0, 0, bw, h)
       ctx.fillStyle = '#ffc93c'
       if (side === 0) ctx.fillRect(w - bw, h * 0.5, bw, h * 0.06)
       else ctx.fillRect(0, h * 0.5, bw, h * 0.06)
-      ctx.fillStyle = '#10a39a'
-      if (side === 0) ctx.fillRect(w - bw, h * 0.6, bw, h * 0.05)
-      else ctx.fillRect(0, h * 0.6, bw, h * 0.05)
-      if (this.fogAmt > 0.02) {
-        ctx.fillStyle = `rgba(230,234,240,${this.fogAmt * 0.45})`
-        ctx.fillRect(0, 0, w, h)
-      }
-      const dark = (1 - sky.light) * 0.75
-      ctx.fillStyle = `rgba(6,8,30,${dark})`
-      ctx.fillRect(0, 0, w, h)
-      for (const v of this.vehicles) {
-        const dz = this.traveled - v.z
-        if (dz > -6 && dz < 110) {
-          const p = clamp(1 - dz / 110, 0.15, 1)
-          const vw = w * (v.kind === 'truck' || v.kind === 'bus' ? 0.34 : 0.26) * p
-          const vh = vw * (v.kind === 'truck' || v.kind === 'bus' ? 0.95 : 0.62)
-          const mx = vpx + (side === 0 ? -1 : 1) * (0.12 + 0.22 * p) * w
-          const my = hz + (h - hz) * (0.12 + 0.72 * p * p)
-          ctx.fillStyle = v.color
-          ctx.fillRect(mx - vw / 2, my - vh, vw, vh)
-          // Windshield
-          ctx.fillStyle = '#1e293b'
-          ctx.fillRect(mx - vw * 0.38, my - vh * 0.85, vw * 0.76, vh * 0.32)
-          // Headlights
-          ctx.fillStyle = night > 0.2 ? `rgba(255,246,200,${0.95})` : 'rgba(255,255,230,0.85)'
-          ctx.fillRect(mx - vw * 0.42, my - vh * 0.28, vw * 0.18, vh * 0.16)
-          ctx.fillRect(mx + vw * 0.24, my - vh * 0.28, vw * 0.18, vh * 0.16)
-        }
-      }
+
       if (this.rainAmt > 0.15) {
         ctx.fillStyle = `rgba(210,230,255,${this.rainAmt * 0.35})`
         for (let d = 0; d < 8; d++) {
-          const rx = ((d * 37 + this.frame) % Math.max(1, w))
-          const ry = ((d * 53 + this.frame * 2) % Math.max(1, h))
+          const rx = (d * 37 + this.frame) % Math.max(1, w)
+          const ry = (d * 53 + this.frame * 2) % Math.max(1, h)
           ctx.beginPath()
           ctx.arc(rx, ry, 1.5, 0, Math.PI * 2)
           ctx.fill()
         }
       }
+      if (this.fogAmt > 0.02) {
+        ctx.fillStyle = `rgba(230,234,240,${this.fogAmt * 0.45})`
+        ctx.fillRect(0, 0, w, h)
+      }
+      const dark = (1 - sky.light) * 0.72
+      ctx.fillStyle = `rgba(6,8,30,${dark})`
+      ctx.fillRect(0, 0, w, h)
+
       const sheen = ctx.createLinearGradient(0, 0, w, h)
       sheen.addColorStop(0, 'rgba(255,255,255,0.18)')
-      sheen.addColorStop(0.4, 'rgba(255,255,255,0)')
+      sheen.addColorStop(0.45, 'rgba(255,255,255,0)')
       ctx.fillStyle = sheen
       ctx.fillRect(0, 0, w, h)
     }
