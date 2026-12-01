@@ -531,6 +531,13 @@ export class DriveEngine {
     return (this.robElevationAt(worldZ + 1.5) - this.robElevationAt(worldZ - 1.5)) / 3
   }
 
+  private isOnOrNearRob(worldZ: number, margin = 16): boolean {
+    const k = Math.round((worldZ - RAIL_OFFSET) / RAIL_SPACING)
+    if (k < 0 || k % 2 === 0) return false
+    const center = k * RAIL_SPACING + RAIL_OFFSET
+    return Math.abs(worldZ - center) < ROB_HALF + margin
+  }
+
   private isNearBridge(worldZ: number, margin = 24): boolean {
     const k = Math.round((worldZ - BRIDGE_OFFSET) / BRIDGE_SPACING)
     if (k < 0) return false
@@ -684,19 +691,18 @@ export class DriveEngine {
     const steerDir = this.speed < 0 ? -1 : 1
     const gripFactor = this.surface === 'offroad' ? 0.88 : this.surface === 'branch-dirt' ? 0.94 : 1.0
     this.camX += this.steer * steerDir * dt * 8.6 * gripFactor * clamp(movingSpd / 38, 0.12, 1) * lateral
-    // Full off-roading unlocked up to ±21.5m on open ground, kept inside concrete parapet walls on ROBs
+    // Full off-roading unlocked up to ±21.5m on open ground, safely inside ±8.35m flyover parapets on ROBs
     const prevTraveled = this.traveled
-    const onRobDeck = this.robElevationAt(this.traveled) > 0.15
-    const maxLat = onRobDeck ? 6.45 : 21.5
+    const onRobZone = this.isOnOrNearRob(this.traveled, 18)
+    const maxLat = onRobZone ? 5.85 : 21.5
     this.camX = clamp(this.camX, -maxLat, maxLat)
-    if (Math.abs(this.camX) > maxLat - 0.6 && movingSpd > 5) this.shake = Math.max(this.shake, 0.25)
+    if (Math.abs(this.camX) > maxLat - 0.4 && movingSpd > 5) this.shake = Math.max(this.shake, 0.2)
     this.traveled += ms * dt
 
-    // Smooth vertical camera elevation & ramp pitch when driving over a Railway Overbridge (ROB)
-    const targetElev = this.robElevationAt(this.traveled)
-    this.camElev += (targetElev - this.camElev) * Math.min(1, dt * 14)
+    // Lock vertical camera elevation directly to the flyover deck so the truck never sinks into or floats above the deck
+    this.camElev = this.robElevationAt(this.traveled)
     const targetPitch = this.robSlopeAt(this.traveled)
-    this.camPitch += (targetPitch - this.camPitch) * Math.min(1, dt * 8)
+    this.camPitch += (targetPitch - this.camPitch) * Math.min(1, dt * 10)
 
     this.updateRailways(dt, prevTraveled)
 
@@ -1030,6 +1036,9 @@ export class DriveEngine {
         chosenX = clamp(chosenX, 1.25, 6.8)
       }
 
+      if (this.isOnOrNearRob(v.z, 26)) {
+        chosenX = v.v > 0 ? clamp(chosenX, -5.55, -1.45) : clamp(chosenX, 1.45, 5.55)
+      }
       if (Math.abs(chosenX - v.x) > 0.25) {
         v.blinkDir = chosenX < v.x ? -1 : 1
       }
@@ -1070,6 +1079,11 @@ export class DriveEngine {
             v.targetX = snapLane
           }
         }
+      }
+
+      // Enforce flyover parapet clearance for AI vehicles on or approaching an ROB
+      if (this.isOnOrNearRob(v.z, 22)) {
+        v.targetX = v.v > 0 ? clamp(v.targetX, -5.55, -1.45) : clamp(v.targetX, 1.45, 5.55)
       }
 
       // Smooth lateral lane-change steering
@@ -1571,7 +1585,8 @@ export class DriveEngine {
     ctx.fillRect(0, horizon, W, H - horizon)
 
     const zNear = Math.max(1.2, (camH * focal) / (H - horizon + 2))
-    // Camera-to-deck near plane stays tight (~1-3m) even when elevated +5.6m on a flyover!
+    // Tight near plane (0.55m) for flyover parapets & deck so side walls extend off-screen without mid-air cutoffs
+    const zNearWall = 0.55
     const zNearDeck = Math.max(0.85, (baseCamH * focal) / (H - horizon + 2))
     const px = (x: number, z: number) => cx + ((x - camX) * focal) / z
     const py = (z: number) => horizon + (camH * focal) / z
@@ -2191,16 +2206,17 @@ export class DriveEngine {
         const zGantry = rc.worldZ - ROB_HALF - 4 - tr
         if (zGantry > zNearDeck && zGantry < FAR) objs.push({ z: zGantry, kind: 18, x: 0, a: i, b: 0 })
 
-        // Push every 4m 3D Flyover Viaduct Slice (kind 19) into Z-sorted objs so the flyover cleanly occludes
-        // distant buildings, trees, ground roads, and the train passing underneath!
+        // Push every 4m 3D Flyover Deck Slice (kind 19, sorted by far z1) AND Parapet/Light Slice (kind 20, sorted by near z0)
+        // clipped to zNearWall (0.55m) so concrete parapets & guardrails extend continuously past the bottom/side edges!
         const centerRel = rc.worldZ - tr
         const step = 4
         for (let dz = -ROB_HALF; dz < ROB_HALF; dz += step) {
           const z1 = centerRel + dz + step
           const z0 = centerRel + dz
-          if (z1 <= zNearDeck || z0 >= FAR) continue
-          // Sort by far edge `z1` so vehicles on this slice (z_v < z1) render cleanly ON TOP of the deck!
+          if (z1 <= zNearWall || z0 >= FAR) continue
+          const clampedZ0 = Math.max(z0, zNearWall)
           objs.push({ z: Math.min(z1, FAR), kind: 19, x: 0, a: i, b: dz })
+          objs.push({ z: clampedZ0, kind: 20, x: 0, a: i, b: dz })
         }
       }
     }
@@ -2242,10 +2258,26 @@ export class DriveEngine {
     const leaf = mixc(mixc(LEAF.summer, LEAF.monsoon, this.rainAmt), LEAF.winter, this.fogAmt)
 
     for (const o of objs) {
-      if (o.kind === 19) {
+      if (o.kind === 19 || o.kind === 20) {
         const rc = this.rails[o.a]
         if (rc) {
-          this.drawRobSlice3D(ctx, rc, o.b, zNearDeck, FAR, px, py, pyElev, focal, cx, camX, night, lights, H)
+          this.drawRobSlice3D(
+            ctx,
+            rc,
+            o.b,
+            o.kind === 19 ? 'deck' : 'parapet',
+            zNearWall,
+            FAR,
+            px,
+            py,
+            pyElev,
+            focal,
+            cx,
+            camX,
+            night,
+            lights,
+            H,
+          )
         }
         continue
       }
@@ -2480,9 +2512,30 @@ export class DriveEngine {
       ctx.restore()
     }
 
-    // Draw 3rd-Person Chase Truck AFTER the road headlights & night wash so it has true 3D lighting & glowing tail lights
+    // Draw 3rd-Person Chase Truck projected onto the exact 3D flyover elevation & slope
     if (this.pov === 'chase') {
-      this.drawChaseTruck(ctx, night, sky.light)
+      const zChase = 6.0
+      const chaseWorldZ = this.traveled + zChase
+      const chaseElev = this.robElevationAt(chaseWorldZ)
+      const chaseSlope = this.robSlopeAt(chaseWorldZ)
+      const chaseGroundY = pyElev(zChase, chaseElev)
+      this.drawChaseTruck(ctx, night, sky.light, chaseGroundY, chaseSlope)
+
+      // If steering close to the flyover edge, draw closer foreground parapet slices (z < zChase) in front of truck
+      if (this.isOnOrNearRob(chaseWorldZ, 12) && Math.abs(this.camX) > 4.2) {
+        for (let i = 0; i < this.rails.length; i++) {
+          const rc = this.rails[i]
+          if (rc.type !== 'rob') continue
+          const centerRel = rc.worldZ - this.traveled
+          const step = 4
+          for (let dz = ROB_HALF - step; dz >= -ROB_HALF; dz -= step) {
+            const z0 = centerRel + dz
+            const z1 = centerRel + dz + step
+            if (z1 <= zNearWall || z0 >= zChase) continue
+            this.drawRobSlice3D(ctx, rc, dz, 'parapet', zNearWall, zChase, px, py, pyElev, focal, cx, camX, night, lights, H)
+          }
+        }
+      }
     }
 
     // Prominent Railway Gate / ROB Status Banner
@@ -3416,6 +3469,7 @@ export class DriveEngine {
     ctx: CanvasRenderingContext2D,
     rc: RailCrossing,
     dz: number,
+    pass: 'deck' | 'parapet',
     zNearDeck: number,
     farZ: number,
     px: (x: number, z: number) => number,
@@ -3447,181 +3501,177 @@ export class DriveEngine {
     const midDz = dz + step * 0.5
     const sliceIdx = Math.round((dz + ROB_HALF) / step)
     const even = sliceIdx % 2 === 0
+    const y0Pad = clippedNear ? Math.max(y0, H + 2) : y0 + 0.8
+    const pH = 1.18
 
     ctx.globalAlpha = 1
 
-    // 1. SOLID OCCLUDING DECK SUBSTRUCTURE / REINFORCED EARTH (RE) WALLS & BRIDGE BOX-GIRDERS
-    // Ensures nothing beneath or beyond the flyover crest EVER shows through the bridge!
-    const isOpenSpan = Math.abs(midDz) < 16
-    const bot0 = isOpenSpan ? pyElev(z0, Math.max(0, e0 - 1.85)) : Math.max(yg0, y0)
-    const bot1 = isOpenSpan ? pyElev(z1, Math.max(0, e1 - 1.85)) : Math.max(yg1, y1)
+    if (pass === 'deck') {
+      // 1. SOLID OCCLUDING DECK SUBSTRUCTURE / REINFORCED EARTH (RE) WALLS & BRIDGE BOX-GIRDERS
+      const isOpenSpan = Math.abs(midDz) < 16
+      const bot0 = isOpenSpan ? pyElev(z0, Math.max(0, e0 - 1.85)) : Math.max(yg0, y0)
+      const bot1 = isOpenSpan ? pyElev(z1, Math.max(0, e1 - 1.85)) : Math.max(yg1, y1)
 
-    // Solid dark concrete soffit / embankment core directly under the asphalt slab
-    ctx.fillStyle = isOpenSpan ? '#1e293b' : '#334155'
-    ctx.beginPath()
-    ctx.moveTo(px(-7.65, z0), y0)
-    ctx.lineTo(px(7.65, z0), y0)
-    ctx.lineTo(px(7.65, z1), y1)
-    ctx.lineTo(px(-7.65, z1), y1)
-    ctx.closePath()
-    ctx.fill()
+      ctx.fillStyle = isOpenSpan ? '#1e293b' : '#334155'
+      ctx.beginPath()
+      ctx.moveTo(px(-8.98, z0), y0)
+      ctx.lineTo(px(8.98, z0), y0)
+      ctx.lineTo(px(8.98, z1), y1)
+      ctx.lineTo(px(-8.98, z1), y1)
+      ctx.closePath()
+      ctx.fill()
 
-    // Left & Right Concrete Exterior Fascia / RE Retaining Wall Panels
-    if (e0 > 0.08 || e1 > 0.08) {
-      for (const side of [-1, 1]) {
-        const wx = side * 7.62
-        const wg = ctx.createLinearGradient(0, Math.min(y0, y1), 0, Math.max(bot0, bot1))
-        if (isOpenSpan) {
-          // Prestressed concrete I-girder bridge fascia
-          wg.addColorStop(0, '#94a3b8')
-          wg.addColorStop(0.45, '#64748b')
-          wg.addColorStop(1, '#334155')
-        } else {
-          // Precast Reinforced Earth (RE) concrete retaining wall panels
-          wg.addColorStop(0, even ? '#cbd5e1' : '#94a3b8')
-          wg.addColorStop(0.55, even ? '#94a3b8' : '#64748b')
-          wg.addColorStop(1, '#475569')
+      // Left & Right Concrete Exterior Fascia / RE Retaining Wall Panels
+      if (e0 > 0.08 || e1 > 0.08) {
+        for (const side of [-1, 1]) {
+          const wx = side * 8.95
+          const wg = ctx.createLinearGradient(0, Math.min(y0, y1), 0, Math.max(bot0, bot1))
+          if (isOpenSpan) {
+            wg.addColorStop(0, '#94a3b8')
+            wg.addColorStop(0.45, '#64748b')
+            wg.addColorStop(1, '#334155')
+          } else {
+            wg.addColorStop(0, even ? '#cbd5e1' : '#94a3b8')
+            wg.addColorStop(0.55, even ? '#94a3b8' : '#64748b')
+            wg.addColorStop(1, '#475569')
+          }
+          ctx.fillStyle = wg
+          ctx.beginPath()
+          ctx.moveTo(px(wx, z0), y0)
+          ctx.lineTo(px(wx, z1), y1)
+          ctx.lineTo(px(wx, z1), bot1)
+          ctx.lineTo(px(wx, z0), bot0)
+          ctx.closePath()
+          ctx.fill()
+
+          ctx.strokeStyle = 'rgba(15,23,42,0.35)'
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          ctx.moveTo(px(wx, z0), y0)
+          ctx.lineTo(px(wx, z0), bot0)
+          ctx.stroke()
         }
-        ctx.fillStyle = wg
+
+        // Solid front-facing concrete diaphragm under the deck edge so ground never shows through
+        const maskBottom = clippedNear ? H + 4 : Math.max(bot0, y0 + 2)
+        ctx.fillStyle = isOpenSpan ? '#273449' : '#3f4b5b'
         ctx.beginPath()
-        ctx.moveTo(px(wx, z0), y0)
-        ctx.lineTo(px(wx, z1), y1)
-        ctx.lineTo(px(wx, z1), bot1)
-        ctx.lineTo(px(wx, z0), bot0)
+        ctx.moveTo(px(-8.98, z0), y0)
+        ctx.lineTo(px(8.98, z0), y0)
+        ctx.lineTo(px(8.98, z0), maskBottom)
+        ctx.lineTo(px(-8.98, z0), maskBottom)
         ctx.closePath()
         ctx.fill()
+      }
 
-        // Vertical precast panel joint seam
-        ctx.strokeStyle = 'rgba(15,23,42,0.35)'
-        ctx.lineWidth = 1
+      // Heavy RCC Bridge Support Piers flanking the railway tracks at dz = -16 and dz = +12
+      if (dz === -16 || dz === 12) {
+        const zp = dz === -16 ? z0 : z1
+        const ep = dz === -16 ? e0 : e1
+        const yTopP = pyElev(zp, Math.max(0, ep - 1.5))
+        const yBotP = py(zp)
+        for (const pxPier of [-7.2, 0, 7.2]) {
+          const pLeft = px(pxPier - 0.78, zp)
+          const pRight = px(pxPier + 0.78, zp)
+          const pg = ctx.createLinearGradient(pLeft, 0, pRight, 0)
+          pg.addColorStop(0, '#cbd5e1')
+          pg.addColorStop(0.5, '#64748b')
+          pg.addColorStop(1, '#334155')
+          ctx.fillStyle = pg
+          ctx.fillRect(pLeft, yTopP, pRight - pLeft, Math.max(0, yBotP - yTopP))
+        }
+      }
+
+      // 2. WIDE FLYOVER ASPHALT DECK (-8.55m to +8.55m with paved emergency shoulders)
+      const deckNear: RGB = mixc([58, 62, 72], [38, 42, 52], this.rainAmt)
+      const deckAlt: RGB = mixc([52, 56, 66], [34, 38, 48], this.rainAmt)
+      ctx.fillStyle = css(even ? deckNear : deckAlt)
+      ctx.beginPath()
+      ctx.moveTo(px(-8.55, z0), y0Pad)
+      ctx.lineTo(px(8.55, z0), y0Pad)
+      ctx.lineTo(px(8.55, z1), y1)
+      ctx.lineTo(px(-8.55, z1), y1)
+      ctx.closePath()
+      ctx.fill()
+
+      // Subtle dark wheel tire tracks in all 4 lanes
+      ctx.fillStyle = `rgba(0,0,0,${0.14 + this.rainAmt * 0.1})`
+      ctx.beginPath()
+      for (const lx of [-5.25, -1.75, 1.75, 5.25]) {
+        ctx.moveTo(px(lx - 0.72, z0), y0Pad)
+        ctx.lineTo(px(lx - 0.32, z0), y0Pad)
+        ctx.lineTo(px(lx - 0.32, z1), y1)
+        ctx.lineTo(px(lx - 0.72, z1), y1)
+        ctx.closePath()
+        ctx.moveTo(px(lx + 0.32, z0), y0Pad)
+        ctx.lineTo(px(lx + 0.72, z0), y0Pad)
+        ctx.lineTo(px(lx + 0.72, z1), y1)
+        ctx.lineTo(px(lx + 0.32, z1), y1)
+        ctx.closePath()
+      }
+      ctx.fill()
+
+      // Metallic Steel Expansion Joints across the deck
+      if (dz === -24 || dz === 20 || dz === -48 || dz === 44) {
+        ctx.strokeStyle = '#94a3b8'
+        ctx.lineWidth = Math.max(1.2, (focal / z0) * 0.12)
         ctx.beginPath()
-        ctx.moveTo(px(wx, z0), y0)
-        ctx.lineTo(px(wx, z0), bot0)
+        ctx.moveTo(px(-8.35, z0), y0)
+        ctx.lineTo(px(8.35, z0), y0)
         ctx.stroke()
       }
 
-      // Solid front-facing concrete diaphragm under the nearest visible edge of an open span
-      // or under the crest so distant road/ground NEVER peeks under the deck!
-      const maskBottom = clippedNear ? H + 4 : Math.max(bot0, y0 + 2)
-      ctx.fillStyle = isOpenSpan ? '#273449' : '#3f4b5b'
+      // Crisp White Outer Shoulder Lines (±7.25m) & Dashed Lane Dividers (±3.5m)
+      ctx.fillStyle = 'rgba(248,250,252,0.9)'
       ctx.beginPath()
-      ctx.moveTo(px(-7.65, z0), y0)
-      ctx.lineTo(px(7.65, z0), y0)
-      ctx.lineTo(px(7.65, z0), maskBottom)
-      ctx.lineTo(px(-7.65, z0), maskBottom)
-      ctx.closePath()
-      ctx.fill()
-    }
-
-    // Heavy RCC Bridge Support Piers flanking the railway tracks at dz = -16 and dz = +16
-    if (dz === -16 || dz === 12) {
-      const zp = dz === -16 ? z0 : z1
-      const ep = dz === -16 ? e0 : e1
-      const yTopP = pyElev(zp, Math.max(0, ep - 1.5))
-      const yBotP = py(zp)
-      for (const pxPier of [-6.4, 0, 6.4]) {
-        const pLeft = px(pxPier - 0.72, zp)
-        const pRight = px(pxPier + 0.72, zp)
-        const pg = ctx.createLinearGradient(pLeft, 0, pRight, 0)
-        pg.addColorStop(0, '#cbd5e1')
-        pg.addColorStop(0.5, '#64748b')
-        pg.addColorStop(1, '#334155')
-        ctx.fillStyle = pg
-        ctx.fillRect(pLeft, yTopP, pRight - pLeft, Math.max(0, yBotP - yTopP))
-      }
-    }
-
-    // 2. HIGH-DETAIL FLYOVER ASPHALT DECK (slight 1px overlap at y0 prevents any hairline gaps!)
-    const y0Pad = clippedNear ? Math.max(y0, H + 2) : y0 + 0.8
-    const deckNear: RGB = mixc([58, 62, 72], [38, 42, 52], this.rainAmt)
-    const deckAlt: RGB = mixc([52, 56, 66], [34, 38, 48], this.rainAmt)
-    ctx.fillStyle = css(even ? deckNear : deckAlt)
-    ctx.beginPath()
-    ctx.moveTo(px(-7.3, z0), y0Pad)
-    ctx.lineTo(px(7.3, z0), y0Pad)
-    ctx.lineTo(px(7.3, z1), y1)
-    ctx.lineTo(px(-7.3, z1), y1)
-    ctx.closePath()
-    ctx.fill()
-
-    // Subtle dark wheel tire tracks on flyover lanes
-    ctx.fillStyle = `rgba(0,0,0,${0.14 + this.rainAmt * 0.1})`
-    ctx.beginPath()
-    for (const lx of [-5.1, -1.9, 1.9, 5.1]) {
-      ctx.moveTo(px(lx - 0.65, z0), y0Pad)
-      ctx.lineTo(px(lx - 0.25, z0), y0Pad)
-      ctx.lineTo(px(lx - 0.25, z1), y1)
-      ctx.lineTo(px(lx - 0.65, z1), y1)
-      ctx.closePath()
-      ctx.moveTo(px(lx + 0.25, z0), y0Pad)
-      ctx.lineTo(px(lx + 0.65, z0), y0Pad)
-      ctx.lineTo(px(lx + 0.65, z1), y1)
-      ctx.lineTo(px(lx + 0.25, z1), y1)
-      ctx.closePath()
-    }
-    ctx.fill()
-
-    // Metallic Steel Expansion Joints across the deck at major bridge span joints
-    if (dz === -24 || dz === 20 || dz === -48 || dz === 44) {
-      ctx.strokeStyle = '#94a3b8'
-      ctx.lineWidth = Math.max(1.2, (focal / z0) * 0.12)
-      ctx.beginPath()
-      ctx.moveTo(px(-7.15, z0), y0)
-      ctx.lineTo(px(7.15, z0), y0)
-      ctx.stroke()
-    }
-
-    // Crisp White Outer Shoulder Lines & Dashed Lane Dividers
-    ctx.fillStyle = 'rgba(248,250,252,0.9)'
-    ctx.beginPath()
-    for (const ex of [-6.95, 6.8]) {
-      ctx.moveTo(px(ex, z0), y0Pad)
-      ctx.lineTo(px(ex + 0.15, z0), y0Pad)
-      ctx.lineTo(px(ex + 0.15, z1), y1)
-      ctx.lineTo(px(ex, z1), y1)
-      ctx.closePath()
-    }
-    if (even) {
-      for (const lx of [-3.5, 3.5]) {
-        ctx.moveTo(px(lx - 0.1, z0), y0Pad)
-        ctx.lineTo(px(lx + 0.1, z0), y0Pad)
-        ctx.lineTo(px(lx + 0.1, z1), y1)
-        ctx.lineTo(px(lx - 0.1, z1), y1)
+      for (const ex of [-7.35, 7.2]) {
+        ctx.moveTo(px(ex, z0), y0Pad)
+        ctx.lineTo(px(ex + 0.16, z0), y0Pad)
+        ctx.lineTo(px(ex + 0.16, z1), y1)
+        ctx.lineTo(px(ex, z1), y1)
         ctx.closePath()
       }
-    }
-    ctx.fill()
+      if (even) {
+        for (const lx of [-3.5, 3.5]) {
+          ctx.moveTo(px(lx - 0.1, z0), y0Pad)
+          ctx.lineTo(px(lx + 0.1, z0), y0Pad)
+          ctx.lineTo(px(lx + 0.1, z1), y1)
+          ctx.lineTo(px(lx - 0.1, z1), y1)
+          ctx.closePath()
+        }
+      }
+      ctx.fill()
 
-    // 3. 3D RAISED CENTRAL CONCRETE MEDIAN CURB (Yellow & Black NHAI Stripes + Amber Cat's-Eyes!)
-    const medH = 0.42
-    const ym0 = pyElev(z0, e0 + medH)
-    const ym1 = pyElev(z1, e1 + medH)
-    const medCol = even ? '#facc15' : '#1e293b'
-    const medTopCol = even ? '#fde047' : '#334155'
-    // Left & right faces of raised median
-    ctx.fillStyle = medCol
-    for (const side of [-1, 1]) {
-      const mx = side * 0.34
+      // 3. 3D RAISED CENTRAL CONCRETE MEDIAN CURB (Yellow & Black NHAI Stripes)
+      const medH = 0.42
+      const ym0 = pyElev(z0, e0 + medH)
+      const ym1 = pyElev(z1, e1 + medH)
+      const medCol = even ? '#facc15' : '#1e293b'
+      const medTopCol = even ? '#fde047' : '#334155'
+      ctx.fillStyle = medCol
+      for (const side of [-1, 1]) {
+        const mx = side * 0.34
+        ctx.beginPath()
+        ctx.moveTo(px(mx, z0), y0Pad)
+        ctx.lineTo(px(mx, z1), y1)
+        ctx.lineTo(px(mx, z1), ym1)
+        ctx.lineTo(px(mx, z0), ym0)
+        ctx.closePath()
+        ctx.fill()
+      }
+      ctx.fillStyle = medTopCol
       ctx.beginPath()
-      ctx.moveTo(px(mx, z0), y0Pad)
-      ctx.lineTo(px(mx, z1), y1)
-      ctx.lineTo(px(mx, z1), ym1)
-      ctx.lineTo(px(mx, z0), ym0)
+      ctx.moveTo(px(-0.34, z0), ym0)
+      ctx.lineTo(px(0.34, z0), ym0)
+      ctx.lineTo(px(0.34, z1), ym1)
+      ctx.lineTo(px(-0.34, z1), ym1)
       ctx.closePath()
       ctx.fill()
+      return
     }
-    // Top face of raised median
-    ctx.fillStyle = medTopCol
-    ctx.beginPath()
-    ctx.moveTo(px(-0.34, z0), ym0)
-    ctx.lineTo(px(0.34, z0), ym0)
-    ctx.lineTo(px(0.34, z1), ym1)
-    ctx.lineTo(px(-0.34, z1), ym1)
-    ctx.closePath()
-    ctx.fill()
 
-    // 4. MULTI-LAYERED 3D CONCRETE JERSEY CRASH BARRIERS + DOUBLE STEEL GUARDRAILS
-    const pH = 1.18
+    // PASS === 'parapet': 4. MULTI-LAYERED 3D CONCRETE JERSEY CRASH BARRIERS + DOUBLE STEEL GUARDRAILS
+    // Positioned at ±8.35m..±9.02m with full 1.1m shoulder clearance so trucks NEVER clip into walls!
     const kickH = 0.32
     const yk0 = pyElev(z0, e0 + kickH)
     const yk1 = pyElev(z1, e1 + kickH)
@@ -3633,11 +3683,11 @@ export class DriveEngine {
     const yr2_1 = pyElev(z1, e1 + pH + 0.58)
 
     for (const side of [-1, 1]) {
-      const baseIn = side * 7.05
-      const midIn = side * 7.22
-      const topOut = side * 7.68
+      const baseIn = side * 8.35
+      const midIn = side * 8.52
+      const topOut = side * 9.02
 
-      // Lower sloped Jersey barrier kick face (darker concrete shadow)
+      // Lower sloped Jersey barrier kick face
       ctx.fillStyle = even ? '#64748b' : '#475569'
       ctx.beginPath()
       ctx.moveTo(px(baseIn, z0), y0Pad)
@@ -3647,7 +3697,7 @@ export class DriveEngine {
       ctx.closePath()
       ctx.fill()
 
-      // Main upper Jersey parapet inner face (textured precast concrete blocks)
+      // Main upper Jersey parapet inner face
       ctx.fillStyle = even ? '#cbd5e1' : '#b8c4d4'
       ctx.beginPath()
       ctx.moveTo(px(midIn, z0), yk0)
@@ -3676,7 +3726,7 @@ export class DriveEngine {
       ctx.fill()
 
       // Galvanized Steel Vertical Stanchion Posts + Double Horizontal Safety Rails atop parapet
-      const railX = side * 7.42
+      const railX = side * 8.74
       ctx.strokeStyle = '#94a3b8'
       ctx.lineWidth = Math.max(1.2, (focal / z0) * 0.08)
       ctx.beginPath()
@@ -3693,7 +3743,7 @@ export class DriveEngine {
       ctx.lineTo(px(railX, z1), yr2_1)
       ctx.stroke()
 
-      // Reflective night delineators along inner parapet wall & central median
+      // Reflective night delineators along inner parapet wall
       if (night > 0.18 && even) {
         const sc = focal / z0
         const r = clamp(sc * 0.08, 1.4, 3.6)
@@ -3707,9 +3757,8 @@ export class DriveEngine {
       const sc = focal / z0
       const lampTopY = pyElev(z0, e0 + pH + 5.6)
       for (const side of [-1, 1]) {
-        const postX = px(side * 7.46, z0)
-        const armTipX = px(side * 5.2, z0)
-        // Tapered steel lamp pole mounted on parapet
+        const postX = px(side * 8.76, z0)
+        const armTipX = px(side * 6.2, z0)
         ctx.strokeStyle = '#cbd5e1'
         ctx.lineWidth = Math.max(1.5, sc * 0.14)
         ctx.beginPath()
@@ -3718,7 +3767,6 @@ export class DriveEngine {
         ctx.lineTo(armTipX, lampTopY - sc * 0.12)
         ctx.stroke()
 
-        // LED luminaire head
         ctx.fillStyle = '#1e293b'
         ctx.fillRect(armTipX - sc * 0.32, lampTopY - sc * 0.22, sc * 0.64, sc * 0.16)
 
@@ -3728,10 +3776,9 @@ export class DriveEngine {
           ctx.arc(armTipX, lampTopY - sc * 0.06, Math.max(1.8, sc * 0.18), 0, Math.PI * 2)
           ctx.fill()
 
-          // Warm golden light pool directly on the flyover asphalt deck!
           ctx.save()
           ctx.globalCompositeOperation = 'screen'
-          const poolX = px(side * 4.1, z0)
+          const poolX = px(side * 4.5, z0)
           const rx = Math.max(10, sc * 3.6)
           const ry = Math.max(4, sc * 0.95)
           const pg = ctx.createRadialGradient(poolX, y0, 0, poolX, y0, rx)
@@ -3767,7 +3814,7 @@ export class DriveEngine {
     // Tall Steel Highway Overhead Arch Gantry right before the Railway Overbridge (ROB) ramp
     const h = 7.4
     for (const side of [-1, 1]) {
-      const gx = side * 8.1
+      const gx = side * 8.85
       ctx.fillStyle = '#94a3b8'
       ctx.fillRect(gx - 0.24, -h, 0.48, h)
       ctx.fillStyle = '#facc15'
@@ -3776,7 +3823,7 @@ export class DriveEngine {
       ctx.fillRect(gx - 0.26, -1.1, 0.52, 0.26)
     }
     ctx.fillStyle = '#cbd5e1'
-    ctx.fillRect(-8.3, -h, 16.6, 0.45)
+    ctx.fillRect(-9.05, -h, 18.1, 0.45)
 
     // Large Green NHAI Directional Board announcing the Railway Overbridge (No Wait!)
     ctx.fillStyle = '#0f6a3c'
@@ -4126,15 +4173,23 @@ export class DriveEngine {
     }
   }
 
-  private drawChaseTruck(ctx: CanvasRenderingContext2D, night: number, light: number) {
+  private drawChaseTruck(
+    ctx: CanvasRenderingContext2D,
+    night: number,
+    light: number,
+    groundY?: number,
+    rampSlope = 0,
+  ) {
     const W = this.w
     const H = this.h
     const moving = Math.abs(this.speed) > 1.5
     const bounce = Math.sin(this.frame * 0.42) * (moving ? 2.2 : 0.35)
-    const tx = W * 0.5 + this.steer * W * 0.065
-    const ty = H * 0.855 + bounce
-    const tw = Math.min(295, Math.max(175, W * 0.25))
+    const tx = W * 0.5 + this.steer * W * 0.036
+    const tw = Math.min(285, Math.max(170, W * 0.24))
     const th = tw * 0.78
+    // Keep tire contact point (ty + th * 0.22) locked to the exact 3D road/flyover elevation
+    const baseGround = groundY ?? H * 0.855 + th * 0.22
+    const ty = baseGround - th * 0.22 + bounce
 
     // 3D perspective foreshortening toward the vanishing point
     const sideSkew = -this.steer * tw * 0.22
@@ -4142,6 +4197,11 @@ export class DriveEngine {
     const roofShrink = 0.16
 
     ctx.save()
+    if (Math.abs(rampSlope) > 0.002) {
+      ctx.translate(tx, ty + th * 0.1)
+      ctx.rotate(clamp(-rampSlope * 0.38, -0.07, 0.07))
+      ctx.translate(-tx, -(ty + th * 0.1))
+    }
 
     // Soft grounded ambient-occlusion shadow under truck
     const shG = ctx.createRadialGradient(tx, ty + th * 0.22, tw * 0.1, tx, ty + th * 0.22, tw * 0.68)
