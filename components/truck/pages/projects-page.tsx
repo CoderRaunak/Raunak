@@ -1,7 +1,12 @@
-import { ExternalLink, FolderGit2, Terminal } from 'lucide-react'
+'use client'
+
+import { useState } from 'react'
+import { ExternalLink, Eye, EyeOff, FolderGit2, Terminal } from 'lucide-react'
 import { PROJECTS } from '@/lib/truck/data'
 
 export function ProjectsPage() {
+  const [showEmbedded, setShowEmbedded] = useState(true)
+
   return (
     <div className="space-y-6">
       <div className="relative overflow-hidden rounded-2xl border-2 border-marigold/60 bg-gradient-to-r from-[#3a1016] via-[#24100c] to-[#10383a] p-4 shadow-xl sm:p-5">
@@ -15,18 +20,38 @@ export function ProjectsPage() {
               Raunak&apos;s Live C++ Projects Highway
             </h3>
             <p className="mt-1 text-xs text-white/80 sm:text-sm">
-              Open the dedicated standalone project hub to compile &amp; run C++17 code live, add new projects with GIFs, and export directly for GitHub.
+              Compile &amp; run C++17 code live, mount new project billboards with GIFs, and export directly for GitHub.
             </p>
           </div>
-          <a
-            href="./projects.html"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex shrink-0 items-center gap-2 rounded-xl bg-saffron px-4 py-2.5 text-sm font-extrabold text-black shadow-lg transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-marigold"
-          >
-            <Terminal className="size-4" aria-hidden="true" /> Open projects.html <ExternalLink className="size-3.5" aria-hidden="true" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowEmbedded((v) => !v)}
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5 text-xs font-bold text-white hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-marigold"
+            >
+              {showEmbedded ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+              {showEmbedded ? 'Hide Preview' : 'Preview Here'}
+            </button>
+            <a
+              href="./projects.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex shrink-0 items-center gap-2 rounded-xl bg-saffron px-4 py-2.5 text-sm font-extrabold text-black shadow-lg transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-marigold"
+            >
+              <Terminal className="size-4" aria-hidden="true" /> Open Fullscreen <ExternalLink className="size-3.5" aria-hidden="true" />
+            </a>
+          </div>
         </div>
+
+        {showEmbedded && (
+          <div className="mt-4 overflow-hidden rounded-xl border-2 border-marigold/40 bg-[#1a0b0f] shadow-inner">
+            <iframe
+              src="./projects.html"
+              title="Raunak Raj Live C++ Projects Showcase"
+              className="h-[58vh] min-h-[380px] w-full border-0"
+            />
+          </div>
+        )}
       </div>
 
       <ul className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
