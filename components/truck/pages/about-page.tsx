@@ -1,19 +1,22 @@
+'use client'
+
+import { useState } from 'react'
 import { BadgeCheck, Code2, Coffee, MapPin, Music2 } from 'lucide-react'
 
 const FIELDS: [string, string][] = [
-  ['Name', 'Desi Dev Driver'],
-  ['Licence No.', 'BR-01-DEV-2026'],
-  ['Class', 'HMV • Full-Stack'],
-  ['Home Depot', 'Patna, Bihar'],
-  ['Valid Till', 'Forever & Beyond'],
-  ['Blood Group', 'B+ (Be Positive)'],
+  ['Name', 'Raunak Raj'],
+  ['Licence No.', 'BR-01-RAJ-0007'],
+  ['Class', 'CPP - Web Development'],
+  ['Home Depot', 'Saran, Bihar'],
+  ['Valid Till', '31/12/2030'],
+  ['Blood Group', 'A+'],
 ]
 
 const SKILLS = ['C', 'C++', 'Python', 'DSA', 'HTML', 'CSS', 'JavaScript', 'TypeScript', 'React', 'Next.js', 'Tailwind', 'Node.js']
 
-function Photo() {
+function FallbackPhoto() {
   return (
-    <svg viewBox="0 0 100 120" className="h-full w-full" role="img" aria-label="Illustrated portrait of the driver">
+    <svg viewBox="0 0 100 120" className="h-full w-full" role="img" aria-label="Illustrated portrait of Raunak Raj">
       <rect width="100" height="120" fill="#ffe7b8" />
       <path d="M8 120 Q12 80 50 76 Q88 80 92 120 Z" fill="#c8102e" />
       <path d="M40 78 L50 92 L60 78" fill="none" stroke="#ffc93c" strokeWidth="3" />
@@ -24,12 +27,13 @@ function Photo() {
       <circle cx="58" cy="49" r="2.4" fill="#1a0f0a" />
       <path d="M40 60 Q50 54 60 60" stroke="#1a0f0a" strokeWidth="3" fill="none" strokeLinecap="round" />
       <path d="M43 65 Q50 69 57 65" stroke="#7a3a22" strokeWidth="2" fill="none" strokeLinecap="round" />
-      <path d="M26 30 Q50 6 74 30 L74 24 Q50 2 26 24 Z" fill="#10a39a" />
     </svg>
   )
 }
 
 export function AboutPage() {
+  const [imgErr, setImgErr] = useState(false)
+
   return (
     <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
       <article className="relative overflow-hidden rounded-2xl border-2 border-[#d4a017] bg-gradient-to-br from-[#fff8e7] via-[#ffe7b8] to-[#ffd38a] p-4 text-zinc-900 shadow-2xl sm:p-5">
@@ -42,8 +46,17 @@ export function AboutPage() {
           <BadgeCheck className="size-8 shrink-0 text-[#10a39a]" aria-label="Verified" />
         </div>
         <div className="relative mt-4 flex gap-4">
-          <div className="h-32 w-24 shrink-0 overflow-hidden rounded-lg border-2 border-zinc-800 shadow-md sm:h-36 sm:w-28">
-            <Photo />
+          <div className="h-32 w-24 shrink-0 overflow-hidden rounded-lg border-2 border-zinc-800 bg-[#ffe7b8] shadow-md sm:h-36 sm:w-28">
+            {imgErr ? (
+              <FallbackPhoto />
+            ) : (
+              <img
+                src="./profile-raunak.jpg"
+                alt="Raunak Raj"
+                className="h-full w-full object-cover object-top"
+                onError={() => setImgErr(true)}
+              />
+            )}
           </div>
           <dl className="grid flex-1 grid-cols-1 gap-x-4 gap-y-1.5 text-sm sm:grid-cols-2">
             {FIELDS.map(([k, v]) => (
@@ -57,7 +70,7 @@ export function AboutPage() {
         <p className="relative mt-4 text-sm leading-relaxed text-zinc-800">
           A creative developer who treats every project like a long highway haul — load the cargo (ideas), check the
           mirrors (tests), and drive steady till the destination. I love building playful, nostalgic web experiences
-          that feel distinctly desi.
+          and fast C++ programs that feel distinctly desi.
         </p>
         <div className="relative mt-4 flex items-end justify-between">
           <p className="font-mono text-xs text-zinc-600">Endorsements: Night Driving • Monsoon Certified</p>
@@ -82,7 +95,7 @@ export function AboutPage() {
         </div>
         <ul className="grid gap-2 text-sm">
           {[
-            { icon: MapPin, text: 'Based on the NH-19 corridor, Bihar' },
+            { icon: MapPin, text: 'Based in Saran, Bihar • NH-19 Corridor' },
             { icon: Coffee, text: 'Fuelled by cutting chai & parathas' },
             { icon: Music2, text: 'Codes best with old Bollywood cassettes' },
           ].map(({ icon: Icon, text }) => (
